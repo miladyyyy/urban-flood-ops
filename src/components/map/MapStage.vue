@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Feature from 'ol/Feature'
 import Map from 'ol/Map'
 import View from 'ol/View'
+import { getCenter as getExtentCenter } from 'ol/extent'
 import Geometry from 'ol/geom/Geometry'
 import LineString from 'ol/geom/LineString'
 import Point from 'ol/geom/Point'
@@ -49,6 +50,7 @@ let riskLayer: VectorLayer<VectorSource> | null = null
 let rescueLayer: VectorLayer<VectorSource> | null = null
 let drainageLayer: VectorLayer<VectorSource> | null = null
 let selectionLayer: VectorLayer<VectorSource> | null = null
+let interactionLayer: VectorLayer<VectorSource> | null = null
 
 const stationColorMap: Record<MonitoringStationStatus, string> = {
   normal: '#35c46f',
@@ -200,11 +202,111 @@ function createSelectedFeatureStyle(geometry: Geometry) {
   })
 }
 
+function createInteractionStyle(geometry: Geometry, mode: 'hover' | 'selected') {
+  const color = mode === 'selected' ? '#ffffff' : '#43adf5'
+  const fillColor = mode === 'selected' ? 'rgba(255, 255, 255, 0.2)' : 'rgba(67, 173, 245, 0.16)'
+
+  if (geometry instanceof Polygon) {
+    return new Style({
+      fill: new Fill({ color: fillColor }),
+      stroke: new Stroke({ color, width: mode === 'selected' ? 4 : 3 }),
+    })
+  }
+
+  if (geometry instanceof LineString) {
+    return new Style({
+      stroke: new Stroke({ color, width: mode === 'selected' ? 8 : 6 }),
+    })
+  }
+
+  return new Style({
+    image: new Circle({
+      radius: mode === 'selected' ? 13 : 11,
+      fill: new Fill({ color: fillColor }),
+      stroke: new Stroke({ color, width: 3 }),
+    }),
+  })
+}
+
 function createFeatureProperties(kind: MapFeatureKind, id: string) {
   // 所有 OpenLayers feature 都挂同一组业务标识，后续点击、hover 和列表联动可统一读取。
   return {
     floodKind: kind,
     floodId: id,
+  }
+}
+
+function readFeatureRef(feature: Feature<Geometry>): MapFeatureRef | null {
+  const kind = feature.get('floodKind') as MapFeatureKind | undefined
+  const id = feature.get('floodId') as string | undefined
+
+  if (!kind || !id) {
+    return null
+  }
+
+  return { kind, id }
+}
+
+function isSameFeatureRef(first: MapFeatureRef | null, second: MapFeatureRef | null) {
+  return Boolean(first && second && first.kind === second.kind && first.id === second.id)
+}
+
+function getBusinessLayers() {
+  return [monitoringLayer, riskLayer, rescueLayer, drainageLayer]
+}
+
+function findRenderedFeature(refValue: MapFeatureRef | null): Feature<Geometry> | null {
+  if (!refValue) {
+    return null
+  }
+
+  for (const layer of getBusinessLayers()) {
+    const feature =
+      layer
+        ?.getSource()
+        ?.getFeatures()
+        .find((candidate) =>
+          isSameFeatureRef(readFeatureRef(candidate as Feature<Geometry>), refValue),
+        ) ?? null
+
+    if (feature) {
+      return feature as Feature<Geometry>
+    }
+  }
+
+  return null
+}
+
+function addInteractionClone(feature: Feature<Geometry>, mode: 'hover' | 'selected') {
+  const geometry = feature.getGeometry()?.clone()
+
+  if (!geometry) {
+    return
+  }
+
+  const clone = new Feature({ geometry })
+  clone.setStyle(createInteractionStyle(geometry, mode))
+  interactionLayer?.getSource()?.addFeature(clone)
+}
+
+function syncInteractionOverlay() {
+  const source = interactionLayer?.getSource()
+
+  if (!source) {
+    return
+  }
+
+  source.clear()
+
+  const selectedFeature = findRenderedFeature(mapStore.selectedFeature)
+  const hoveredFeature = findRenderedFeature(mapStore.hoveredFeature)
+
+  if (selectedFeature) {
+    addInteractionClone(selectedFeature, 'selected')
+  }
+
+  if (hoveredFeature && !isSameFeatureRef(mapStore.hoveredFeature, mapStore.selectedFeature)) {
+    addInteractionClone(hoveredFeature, 'hover')
   }
 }
 
@@ -314,6 +416,7 @@ function syncBusinessFeatures() {
   syncRiskFeatures()
   syncRescueFeatures()
   syncDrainageFeatures()
+  syncInteractionOverlay()
 }
 
 function syncLayerVisibility() {
@@ -373,7 +476,7 @@ function collectFeaturesInCurrentExtent() {
   }
 
   const extent = map.getView().calculateExtent(size)
-  const layers = [monitoringLayer, riskLayer, rescueLayer, drainageLayer]
+  const layers = getBusinessLayers()
 
   return layers.flatMap((layer) => {
     if (!layer?.getVisible()) {
@@ -446,6 +549,29 @@ function clearViewportQuery() {
   syncSelectionOverlay()
 }
 
+function focusFeature(feature: Feature<Geometry>, zoom = Math.max(mapStore.zoom, 13)) {
+  const geometry = feature.getGeometry()
+
+  if (!geometry || !map) {
+    return
+  }
+
+  const center = getExtentCenter(geometry.getExtent())
+  map.getView().animate({
+    center,
+    zoom,
+    duration: 350,
+  })
+}
+
+function focusSelectedFeature() {
+  const feature = findRenderedFeature(mapStore.selectedFeature)
+
+  if (feature) {
+    focusFeature(feature)
+  }
+}
+
 function locateToWuhan() {
   // 视图回到默认城市中心，同时写回 store，保证状态栏和地图动画一致。
   const nextZoom = 11
@@ -477,6 +603,46 @@ function bindViewSync(nextMap: Map) {
 
   view.on('change:resolution', () => {
     mapStore.setZoom(Number((view.getZoom() ?? 0).toFixed(2)))
+  })
+}
+
+function bindFeatureInteractions(nextMap: Map) {
+  nextMap.on('pointermove', (event) => {
+    if (event.dragging) {
+      return
+    }
+
+    const feature = nextMap.forEachFeatureAtPixel(event.pixel, (candidate) => {
+      const typedFeature = candidate as Feature<Geometry>
+      return readFeatureRef(typedFeature) ? typedFeature : null
+    })
+    const nextHoveredFeature = feature ? readFeatureRef(feature) : null
+
+    nextMap.getTargetElement().style.cursor = nextHoveredFeature ? 'pointer' : ''
+    mapStore.setHoveredFeature(nextHoveredFeature)
+    syncInteractionOverlay()
+  })
+
+  nextMap.on('click', (event) => {
+    const feature = nextMap.forEachFeatureAtPixel(event.pixel, (candidate) => {
+      const typedFeature = candidate as Feature<Geometry>
+      return readFeatureRef(typedFeature) ? typedFeature : null
+    })
+
+    if (!feature) {
+      return
+    }
+
+    const featureRef = readFeatureRef(feature)
+
+    if (!featureRef) {
+      return
+    }
+
+    mapStore.setSelectedFeature(featureRef)
+    floodStore.selectEntity(featureRef.kind, featureRef.id)
+    syncInteractionOverlay()
+    focusFeature(feature)
   })
 }
 
@@ -523,6 +689,10 @@ function initMap() {
     source: new VectorSource(),
     zIndex: 90,
   })
+  interactionLayer = new VectorLayer({
+    source: new VectorSource(),
+    zIndex: 100,
+  })
 
   map = new Map({
     target: mapTarget.value,
@@ -534,6 +704,7 @@ function initMap() {
       monitoringLayer,
       rescueLayer,
       selectionLayer,
+      interactionLayer,
     ],
     view: new View({
       center: fromLonLat(mapStore.center),
@@ -545,6 +716,7 @@ function initMap() {
   })
 
   bindViewSync(map)
+  bindFeatureInteractions(map)
   syncLayerVisibility()
   syncBusinessFeatures()
 }
@@ -577,6 +749,15 @@ watch(
     floodStore.filteredDrainageFacilities,
   ],
   () => syncBusinessFeatures(),
+  { deep: true },
+)
+
+watch(
+  () => mapStore.selectedFeature,
+  () => {
+    syncInteractionOverlay()
+    focusSelectedFeature()
+  },
   { deep: true },
 )
 </script>

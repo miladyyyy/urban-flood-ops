@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch, type ComponentPublicInstance } from 'vue'
 import { NEmpty, NIcon, NTag } from 'naive-ui'
 import { ListOutline } from '@vicons/ionicons5'
 
 import { useFloodStore } from '@/stores/flood'
 import { useMapStore } from '@/stores/map'
-import type { FloodEntity } from '@/types/flood'
+import type { FloodEntity, FloodResourceKind } from '@/types/flood'
 import {
   getEntityStatus,
   getEntityStatusTone,
@@ -15,12 +15,25 @@ import {
 
 const floodStore = useFloodStore()
 const mapStore = useMapStore()
+const itemElements = ref<Record<string, HTMLElement>>({})
 
 const entities = computed(() => floodStore.filteredEntities)
 
-function selectEntity(entity: FloodEntity) {
-  floodStore.selectEntity(entity.kind, entity.id)
-  mapStore.setSelectedFeature({ kind: entity.kind, id: entity.id })
+function entityKey(entity: FloodEntity) {
+  return `${entity.kind}-${entity.id}`
+}
+
+function selectEntityFromEvent(event: MouseEvent) {
+  const item = (event.target as Element | null)?.closest<HTMLButtonElement>('.resource-item')
+  const kind = item?.dataset.kind as FloodResourceKind | undefined
+  const id = item?.dataset.id
+
+  if (!kind || !id) {
+    return
+  }
+
+  floodStore.selectEntity(kind, id)
+  mapStore.setSelectedFeature({ kind, id })
 }
 
 function isSelected(entity: FloodEntity) {
@@ -28,6 +41,33 @@ function isSelected(entity: FloodEntity) {
     floodStore.selectedEntity?.kind === entity.kind && floodStore.selectedEntity.id === entity.id
   )
 }
+
+function setItemElement(entity: FloodEntity, element: Element | ComponentPublicInstance | null) {
+  const key = entityKey(entity)
+
+  if (element instanceof HTMLElement) {
+    itemElements.value[key] = element
+    return
+  }
+
+  delete itemElements.value[key]
+}
+
+watch(
+  () => floodStore.selectedEntity,
+  async (selectedEntity) => {
+    if (!selectedEntity) {
+      return
+    }
+
+    await nextTick()
+    itemElements.value[`${selectedEntity.kind}-${selectedEntity.id}`]?.scrollIntoView({
+      block: 'nearest',
+      behavior: 'smooth',
+    })
+  },
+  { deep: true },
+)
 </script>
 
 <template>
@@ -44,14 +84,16 @@ function isSelected(entity: FloodEntity) {
 
     <n-empty v-if="entities.length === 0" description="当前筛选条件下暂无数据" size="small" />
 
-    <div v-else class="resource-list">
+    <div v-else class="resource-list" @click="selectEntityFromEvent">
       <button
         v-for="entity in entities"
-        :key="`${entity.kind}-${entity.id}`"
+        :key="entityKey(entity)"
+        :ref="(element) => setItemElement(entity, element)"
         class="resource-item"
         :class="{ 'resource-item--selected': isSelected(entity) }"
+        :data-kind="entity.kind"
+        :data-id="entity.id"
         type="button"
-        @click="selectEntity(entity)"
       >
         <span class="resource-item__main">
           <strong>{{ entity.name }}</strong>

@@ -8,6 +8,7 @@ import Geometry from 'ol/geom/Geometry'
 import LineString from 'ol/geom/LineString'
 import Point from 'ol/geom/Point'
 import Polygon from 'ol/geom/Polygon'
+import HeatmapLayer from 'ol/layer/Heatmap'
 import TileLayer from 'ol/layer/Tile'
 import VectorLayer from 'ol/layer/Vector'
 import { fromLonLat, toLonLat } from 'ol/proj'
@@ -15,7 +16,7 @@ import VectorSource from 'ol/source/Vector'
 import XYZ from 'ol/source/XYZ'
 import { Circle, Fill, Icon, Stroke, Style, Text } from 'ol/style'
 import { NButton, NIcon, NRadioButton, NRadioGroup } from 'naive-ui'
-import { LocateOutline, ScanOutline } from '@vicons/ionicons5'
+import { LocateOutline, PauseOutline, PlayOutline, RefreshOutline, ScanOutline } from '@vicons/ionicons5'
 
 import { WUHAN_CENTER } from '@/data/mockFloodData'
 import { useFloodStore } from '@/stores/flood'
@@ -49,8 +50,18 @@ let monitoringLayer: VectorLayer<VectorSource> | null = null
 let riskLayer: VectorLayer<VectorSource> | null = null
 let rescueLayer: VectorLayer<VectorSource> | null = null
 let drainageLayer: VectorLayer<VectorSource> | null = null
+let rainfallHeatmapLayer: HeatmapLayer | null = null
 let selectionLayer: VectorLayer<VectorSource> | null = null
 let interactionLayer: VectorLayer<VectorSource> | null = null
+let trajectoryLayer: VectorLayer<VectorSource> | null = null
+let trajectoryFrameId: number | null = null
+let lastTrajectoryFrameTime = 0
+
+const trajectoryProgress = ref(0)
+const isTrajectoryPlaying = ref(false)
+const activeTrajectoryTeamId = ref<string | null>(null)
+const activeTrajectoryTargetId = ref<string | null>(null)
+const trajectoryDuration = 6200
 
 const stationColorMap: Record<MonitoringStationStatus, string> = {
   normal: '#35c46f',
@@ -89,6 +100,27 @@ const selectionSummary = computed(() => {
     rescueTeams: results.filter((feature) => feature.kind === 'rescue-team').length,
     drainageFacilities: results.filter((feature) => feature.kind === 'drainage-facility').length,
   }
+})
+
+const activeTrajectoryTeam = computed(() =>
+  activeTrajectoryTeamId.value
+    ? (floodStore.findEntity('rescue-team', activeTrajectoryTeamId.value) as RescueTeam | null)
+    : null,
+)
+
+const activeTrajectoryTarget = computed(() =>
+  activeTrajectoryTargetId.value
+    ? (floodStore.findEntity('risk-area', activeTrajectoryTargetId.value) as RiskArea | null)
+    : null,
+)
+
+const trajectoryStatusText = computed(() => {
+  if (!activeTrajectoryTeam.value || !activeTrajectoryTarget.value) {
+    return '选择有目标的救援队伍后播放'
+  }
+
+  const percent = Math.round(trajectoryProgress.value * 100)
+  return `${activeTrajectoryTeam.value.name} → ${activeTrajectoryTarget.value.name} · ${percent}%`
 })
 
 function createText(label: string, offsetY: number) {
@@ -132,12 +164,25 @@ function createTeamStyle(status: RescueTeamStatus, label: string) {
   return new Style({
     image: new Icon({
       src: `data:image/svg+xml;utf8,${encodeURIComponent(`
-        <svg xmlns="http://www.w3.org/2000/svg" width="34" height="34" viewBox="0 0 34 34">
-          <path d="M17 2 31 10v14L17 32 3 24V10Z" fill="${color}" stroke="white" stroke-width="2"/>
-          <path d="M17 9v16M9 17h16" stroke="#10202c" stroke-width="3" stroke-linecap="round"/>
-        </svg>
-      `)}`,
-      scale: 0.82,
+    <svg xmlns="http://www.w3.org/2000/svg" width="34" height="34" viewBox="0 0 24 24" fill="none">
+      <path
+        d="M4 22V3"
+        stroke="#D1D5DB"
+        stroke-width="2.5"
+        stroke-linecap="round"
+      />
+      <path
+        d="M4 4a6 6 0 0 1 4-2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528"
+        fill="${color}"
+        stroke="#D1D5DB"
+        stroke-width="2"
+        stroke-linejoin="round"
+        stroke-linecap="round"
+      />
+    </svg>
+  `)}`,
+
+      scale: 0.8,
     }),
     text: createText(label, -22),
   })
@@ -225,6 +270,36 @@ function createInteractionStyle(geometry: Geometry, mode: 'hover' | 'selected') 
       fill: new Fill({ color: fillColor }),
       stroke: new Stroke({ color, width: 3 }),
     }),
+  })
+}
+
+function createTrajectoryRouteStyle() {
+  return new Style({
+    stroke: new Stroke({
+      color: 'rgba(156, 215, 255, 0.46)',
+      width: 5,
+      lineDash: [10, 8],
+    }),
+  })
+}
+
+function createTrajectoryProgressStyle() {
+  return new Style({
+    stroke: new Stroke({
+      color: '#43adf5',
+      width: 6,
+    }),
+  })
+}
+
+function createTrajectoryVehicleStyle() {
+  return new Style({
+    image: new Circle({
+      radius: 9,
+      fill: new Fill({ color: '#f5d33f' }),
+      stroke: new Stroke({ color: '#ffffff', width: 3 }),
+    }),
+    text: createText('救援车', -18),
   })
 }
 
@@ -333,6 +408,30 @@ function syncMonitoringFeatures() {
   )
 }
 
+function syncRainfallHeatmapFeatures() {
+  const source = rainfallHeatmapLayer?.getSource()
+
+  if (!source) {
+    return
+  }
+
+  source.clear()
+  source.addFeatures(
+    floodStore.filteredMonitoringStations
+      .filter((station) => station.type === 'rainfall')
+      .map((station: MonitoringStation) => {
+        const feature = new Feature({
+          geometry: new Point(fromLonLat(station.position)),
+        })
+        const warningRatio = station.latestValue / station.warningValue
+        const weight = Math.min(Math.max(warningRatio / 1.35, 0.12), 1)
+
+        feature.set('weight', Number(weight.toFixed(2)))
+        return feature
+      }),
+  )
+}
+
 function syncRiskFeatures() {
   // 业务数据使用经纬度，渲染前统一转为 Web Mercator，避免不同图层坐标系混用。
   const source = riskLayer?.getSource()
@@ -413,6 +512,7 @@ function syncDrainageFeatures() {
 function syncBusinessFeatures() {
   // 统一刷新业务图层，供初始化和筛选 watch 复用。
   syncMonitoringFeatures()
+  syncRainfallHeatmapFeatures()
   syncRiskFeatures()
   syncRescueFeatures()
   syncDrainageFeatures()
@@ -427,6 +527,7 @@ function syncLayerVisibility() {
   riskLayer?.setVisible(mapStore.layerVisibility.riskAreas)
   rescueLayer?.setVisible(mapStore.layerVisibility.rescueTeams)
   drainageLayer?.setVisible(mapStore.layerVisibility.drainageFacilities)
+  rainfallHeatmapLayer?.setVisible(mapStore.layerVisibility.rainfallHeatmap)
 }
 
 function syncSelectionOverlay(selectedFeatures: Feature<Geometry>[] = []) {
@@ -547,6 +648,179 @@ function runViewportQuery() {
 function clearViewportQuery() {
   mapStore.clearSelectionResults()
   syncSelectionOverlay()
+}
+
+function getRiskAreaCenter(area: RiskArea): Coordinate {
+  const coordinates = area.coordinates.slice(0, -1)
+  const source = coordinates.length > 0 ? coordinates : area.coordinates
+  const totals = source.reduce(
+    (accumulator, coordinate) => ({
+      longitude: accumulator.longitude + coordinate[0],
+      latitude: accumulator.latitude + coordinate[1],
+    }),
+    { longitude: 0, latitude: 0 },
+  )
+
+  return [
+    Number((totals.longitude / source.length).toFixed(6)),
+    Number((totals.latitude / source.length).toFixed(6)),
+  ]
+}
+
+function findTrajectoryTeam() {
+  const selectedTeam =
+    floodStore.selectedEntity?.kind === 'rescue-team'
+      ? (floodStore.selectedEntityDetail as RescueTeam | null)
+      : null
+
+  if (selectedTeam?.targetRiskAreaId) {
+    return selectedTeam
+  }
+
+  return floodStore.filteredRescueTeams.find((team) => team.targetRiskAreaId) ?? null
+}
+
+function createTrajectoryCoordinates(team: RescueTeam, target: RiskArea): Coordinate[] {
+  const targetCenter = getRiskAreaCenter(target)
+  const [startLongitude, startLatitude] = team.position
+  const [endLongitude, endLatitude] = targetCenter
+  const deltaLongitude = endLongitude - startLongitude
+  const deltaLatitude = endLatitude - startLatitude
+
+  return Array.from({ length: 12 }, (_, index) => {
+    const rate = index / 11
+    const bend = Math.sin(Math.PI * rate) * 0.01
+    const longitude = startLongitude + deltaLongitude * rate - deltaLatitude * bend
+    const latitude = startLatitude + deltaLatitude * rate + deltaLongitude * bend
+
+    return [Number(longitude.toFixed(6)), Number(latitude.toFixed(6))]
+  })
+}
+
+function getTrajectoryPointAtProgress(coordinates: Coordinate[], progress: number): Coordinate {
+  if (coordinates.length < 2) {
+    return coordinates[0] ?? [...WUHAN_CENTER]
+  }
+
+  const normalizedProgress = Math.min(Math.max(progress, 0), 1)
+  const segmentCount = coordinates.length - 1
+  const rawIndex = normalizedProgress * segmentCount
+  const segmentIndex = Math.min(Math.floor(rawIndex), segmentCount - 1)
+  const segmentProgress = rawIndex - segmentIndex
+  const start = coordinates[segmentIndex] ?? coordinates[0]!
+  const end = coordinates[segmentIndex + 1] ?? coordinates[coordinates.length - 1] ?? start
+
+  return [
+    Number((start[0] + (end[0] - start[0]) * segmentProgress).toFixed(6)),
+    Number((start[1] + (end[1] - start[1]) * segmentProgress).toFixed(6)),
+  ]
+}
+
+function syncTrajectoryLayer() {
+  const source = trajectoryLayer?.getSource()
+  const team = activeTrajectoryTeam.value
+  const target = activeTrajectoryTarget.value
+
+  if (!source) {
+    return
+  }
+
+  source.clear()
+
+  if (!team || !target) {
+    return
+  }
+
+  const routeCoordinates = createTrajectoryCoordinates(team, target)
+  const currentCoordinate = getTrajectoryPointAtProgress(routeCoordinates, trajectoryProgress.value)
+  const visiblePointCount = Math.max(1, Math.floor(trajectoryProgress.value * (routeCoordinates.length - 1)))
+  const progressCoordinates = routeCoordinates.slice(0, visiblePointCount + 1)
+  progressCoordinates.push(currentCoordinate)
+
+  const routeFeature = new Feature({
+    geometry: new LineString(routeCoordinates.map((coordinate) => fromLonLat(coordinate))),
+  })
+  const progressFeature = new Feature({
+    geometry: new LineString(progressCoordinates.map((coordinate) => fromLonLat(coordinate))),
+  })
+  const vehicleFeature = new Feature({
+    geometry: new Point(fromLonLat(currentCoordinate)),
+  })
+
+  routeFeature.setStyle(createTrajectoryRouteStyle())
+  progressFeature.setStyle(createTrajectoryProgressStyle())
+  vehicleFeature.setStyle(createTrajectoryVehicleStyle())
+  source.addFeatures([routeFeature, progressFeature, vehicleFeature])
+}
+
+function prepareTrajectory() {
+  const team = findTrajectoryTeam()
+  const target = team?.targetRiskAreaId
+    ? (floodStore.findEntity('risk-area', team.targetRiskAreaId) as RiskArea | null)
+    : null
+
+  if (!team || !target) {
+    return false
+  }
+
+  activeTrajectoryTeamId.value = team.id
+  activeTrajectoryTargetId.value = target.id
+  syncTrajectoryLayer()
+  return true
+}
+
+function stepTrajectory(timestamp: number) {
+  if (!isTrajectoryPlaying.value) {
+    return
+  }
+
+  if (!lastTrajectoryFrameTime) {
+    lastTrajectoryFrameTime = timestamp
+  }
+
+  const elapsed = timestamp - lastTrajectoryFrameTime
+  lastTrajectoryFrameTime = timestamp
+  trajectoryProgress.value = Math.min(trajectoryProgress.value + elapsed / trajectoryDuration, 1)
+  syncTrajectoryLayer()
+
+  if (trajectoryProgress.value >= 1) {
+    isTrajectoryPlaying.value = false
+    lastTrajectoryFrameTime = 0
+    trajectoryFrameId = null
+    return
+  }
+
+  trajectoryFrameId = window.requestAnimationFrame(stepTrajectory)
+}
+
+function playTrajectory() {
+  if (!prepareTrajectory()) {
+    return
+  }
+
+  if (trajectoryProgress.value >= 1) {
+    trajectoryProgress.value = 0
+  }
+
+  isTrajectoryPlaying.value = true
+  lastTrajectoryFrameTime = 0
+  trajectoryFrameId = window.requestAnimationFrame(stepTrajectory)
+}
+
+function pauseTrajectory() {
+  isTrajectoryPlaying.value = false
+  lastTrajectoryFrameTime = 0
+
+  if (trajectoryFrameId !== null) {
+    window.cancelAnimationFrame(trajectoryFrameId)
+    trajectoryFrameId = null
+  }
+}
+
+function resetTrajectory() {
+  pauseTrajectory()
+  trajectoryProgress.value = 0
+  void prepareTrajectory()
 }
 
 function focusFeature(feature: Feature<Geometry>, zoom = Math.max(mapStore.zoom, 13)) {
@@ -671,19 +945,36 @@ function initMap() {
 
   riskLayer = new VectorLayer({
     source: new VectorSource(),
+    declutter: 'business-labels',
     zIndex: 20,
   })
   drainageLayer = new VectorLayer({
     source: new VectorSource(),
+    declutter: 'business-labels',
     zIndex: 30,
   })
   monitoringLayer = new VectorLayer({
     source: new VectorSource(),
+    declutter: 'business-labels',
     zIndex: 40,
+  })
+  rainfallHeatmapLayer = new HeatmapLayer({
+    source: new VectorSource(),
+    blur: 22,
+    radius: 18,
+    weight: 'weight',
+    gradient: ['#2aa7ff', '#35c46f', '#f5d33f', '#ff8a32', '#f05b5b'],
+    visible: mapStore.layerVisibility.rainfallHeatmap,
+    zIndex: 45,
   })
   rescueLayer = new VectorLayer({
     source: new VectorSource(),
+    declutter: 'business-labels',
     zIndex: 50,
+  })
+  trajectoryLayer = new VectorLayer({
+    source: new VectorSource(),
+    zIndex: 80,
   })
   selectionLayer = new VectorLayer({
     source: new VectorSource(),
@@ -702,7 +993,9 @@ function initMap() {
       riskLayer,
       drainageLayer,
       monitoringLayer,
+      rainfallHeatmapLayer,
       rescueLayer,
+      trajectoryLayer,
       selectionLayer,
       interactionLayer,
     ],
@@ -726,6 +1019,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  pauseTrajectory()
   map?.setTarget(undefined)
   map = null
 })
@@ -760,6 +1054,18 @@ watch(
   },
   { deep: true },
 )
+
+watch(
+  () => floodStore.filteredRescueTeams,
+  () => {
+    if (!activeTrajectoryTeamId.value) {
+      return
+    }
+
+    void prepareTrajectory()
+  },
+  { deep: true },
+)
 </script>
 
 <template>
@@ -785,6 +1091,27 @@ watch(
         <template #icon>
           <n-icon>
             <ScanOutline />
+          </n-icon>
+        </template>
+      </n-button>
+      <n-button
+        quaternary
+        circle
+        size="small"
+        :title="isTrajectoryPlaying ? '暂停轨迹回放' : '播放救援轨迹'"
+        @click="isTrajectoryPlaying ? pauseTrajectory() : playTrajectory()"
+      >
+        <template #icon>
+          <n-icon>
+            <PauseOutline v-if="isTrajectoryPlaying" />
+            <PlayOutline v-else />
+          </n-icon>
+        </template>
+      </n-button>
+      <n-button quaternary circle size="small" title="重置轨迹" @click="resetTrajectory">
+        <template #icon>
+          <n-icon>
+            <RefreshOutline />
           </n-icon>
         </template>
       </n-button>
@@ -829,6 +1156,16 @@ watch(
       <button type="button" @click="clearViewportQuery">清除</button>
     </div>
 
+    <div v-if="activeTrajectoryTeam" class="map-stage__trajectory">
+      <div>
+        <strong>轨迹回放</strong>
+        <span>{{ trajectoryStatusText }}</span>
+      </div>
+      <div class="map-stage__trajectory-progress">
+        <i :style="{ width: `${Math.round(trajectoryProgress * 100)}%` }" />
+      </div>
+    </div>
+
     <span class="map-stage__coord">中心 {{ mapStore.center[0] }}, {{ mapStore.center[1] }}</span>
     <span class="map-stage__zoom">Zoom {{ mapStore.zoom }}</span>
   </section>
@@ -851,6 +1188,7 @@ watch(
   left: 14px;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px;
   border: 1px solid #28323d;
@@ -987,6 +1325,54 @@ watch(
   color: #9cd7ff;
   background: #132534;
   cursor: pointer;
+}
+
+.map-stage__trajectory {
+  position: absolute;
+  z-index: 1;
+  left: 14px;
+  bottom: 52px;
+  width: min(360px, calc(100% - 28px));
+  padding: 10px 12px;
+  border: 1px solid #31536d;
+  border-radius: 8px;
+  background: rgb(16 20 24 / 88%);
+  backdrop-filter: blur(8px);
+}
+
+.map-stage__trajectory strong,
+.map-stage__trajectory span {
+  display: block;
+}
+
+.map-stage__trajectory strong {
+  color: #f5f8fb;
+  font-size: 13px;
+}
+
+.map-stage__trajectory span {
+  overflow: hidden;
+  margin-top: 3px;
+  color: #9fb1c3;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-stage__trajectory-progress {
+  overflow: hidden;
+  height: 5px;
+  margin-top: 9px;
+  border-radius: 999px;
+  background: #243240;
+}
+
+.map-stage__trajectory-progress i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #43adf5;
+  transition: width 80ms linear;
 }
 
 .map-stage__coord,

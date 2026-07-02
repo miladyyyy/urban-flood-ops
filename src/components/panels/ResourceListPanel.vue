@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type ComponentPublicInstance } from 'vue'
-import { NEmpty, NIcon, NTag } from 'naive-ui'
+import { NEmpty, NTag } from 'naive-ui'
 import { ListOutline } from '@vicons/ionicons5'
 
+import CollapsiblePanel from '@/components/panels/CollapsiblePanel.vue'
 import { useFloodStore } from '@/stores/flood'
 import { useMapStore } from '@/stores/map'
 import type { FloodEntity, FloodResourceKind } from '@/types/flood'
@@ -71,74 +72,51 @@ watch(
 </script>
 
 <template>
-  <section class="panel resource-panel">
-    <div class="panel__header">
-      <h2>
-        <n-icon>
-          <ListOutline />
-        </n-icon>
-        数据列表
-      </h2>
-      <span>{{ entities.length }} 项</span>
-    </div>
+  <CollapsiblePanel
+    title="数据列表"
+    :icon="ListOutline"
+    content-class="resource-panel__content"
+    fill
+  >
+    <template #actions>
+      <span class="resource-count">{{ entities.length }} 项</span>
+    </template>
 
-    <n-empty v-if="entities.length === 0" description="当前筛选条件下暂无数据" size="small" />
+    <div class="resource-panel">
+      <n-empty v-if="entities.length === 0" description="当前筛选条件下暂无数据" size="small" />
 
-    <div v-else class="resource-list" @click="selectEntityFromEvent">
-      <button
-        v-for="entity in entities"
-        :key="entityKey(entity)"
-        :ref="(element) => setItemElement(entity, element)"
-        class="resource-item"
-        :class="{ 'resource-item--selected': isSelected(entity) }"
-        :data-kind="entity.kind"
-        :data-id="entity.id"
-        type="button"
-      >
-        <span class="resource-item__main">
-          <strong>{{ entity.name }}</strong>
-          <em>{{ resourceKindLabels[entity.kind] }} · {{ getEntitySubtitle(entity) }}</em>
-        </span>
-        <n-tag size="small" :type="getEntityStatusTone(entity)" round>
-          {{ getEntityStatus(entity) }}
-        </n-tag>
-      </button>
+      <div v-else class="resource-list" @click="selectEntityFromEvent">
+        <button
+          v-for="entity in entities"
+          :key="entityKey(entity)"
+          :ref="(element) => setItemElement(entity, element)"
+          class="resource-item"
+          :class="{ 'resource-item--selected': isSelected(entity) }"
+          :data-kind="entity.kind"
+          :data-id="entity.id"
+          type="button"
+        >
+          <span class="resource-item__main">
+            <strong>{{ entity.name }}</strong>
+            <em>{{ resourceKindLabels[entity.kind] }} · {{ getEntitySubtitle(entity) }}</em>
+          </span>
+          <n-tag size="small" :type="getEntityStatusTone(entity)" round>
+            {{ getEntityStatus(entity) }}
+          </n-tag>
+        </button>
+      </div>
     </div>
-  </section>
+  </CollapsiblePanel>
 </template>
 
 <style scoped>
-.panel {
-  min-height: 0;
-  padding: 14px;
-  border: 1px solid #28323d;
-  border-radius: 8px;
-  background: rgb(21 27 34 / 92%);
-}
-
 .resource-panel {
   display: flex;
+  min-height: 0;
   flex-direction: column;
 }
 
-.panel__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-.panel__header h2 {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  color: #f5f8fb;
-  font-size: 15px;
-}
-
-.panel__header span {
+.resource-count {
   color: #8fa1b3;
   font-size: 12px;
 }

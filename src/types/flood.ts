@@ -91,3 +91,5 @@ export interface FloodMockData {
   rescueTeams: RescueTeam[]
   drainageFacilities: DrainageFacility[]
 }
+
+export type FloodEntity = MonitoringStation | RiskArea | RescueTeam | DrainageFacility

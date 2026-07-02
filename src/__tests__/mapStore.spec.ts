@@ -51,16 +51,35 @@ describe('useMapStore', () => {
           [114.2, 30.5],
         ],
       },
-      [{ kind: 'rescue-team', id: 'team-001' }],
+      [{ kind: 'rescue-team', id: 'team-001', name: '江岸消防一中队', status: '出发' }],
     )
 
     expect(store.hoveredFeature?.id).toBe('station-001')
     expect(store.selectedFeature?.id).toBe('risk-001')
     expect(store.selectionResults).toHaveLength(1)
+    expect(store.selectionSummary.rescueTeams).toBe(1)
+
+    store.removeSelectionResult({ kind: 'rescue-team', id: 'team-001' })
+
+    expect(store.selectionResults).toHaveLength(0)
 
     store.clearSelectionResults()
 
     expect(store.selectionGeometry).toBeNull()
     expect(store.selectionResults).toEqual([])
+  })
+
+  it('tracks spatial selection mode and active state', () => {
+    const store = useMapStore()
+
+    store.setSelectionMode('polygon')
+    store.startSelecting()
+
+    expect(store.selectionMode).toBe('polygon')
+    expect(store.isSelecting).toBe(true)
+
+    store.stopSelecting()
+
+    expect(store.isSelecting).toBe(false)
   })
 })

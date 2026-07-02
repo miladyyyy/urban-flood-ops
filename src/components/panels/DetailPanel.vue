@@ -25,6 +25,7 @@ function removeSelectedUserRiskArea() {
   }
 
   if (floodStore.removeUserRiskArea(entity.value.id)) {
+    mapStore.removeSelectionResult({ kind: 'risk-area', id: entity.value.id })
     mapStore.setSelectedFeature(null)
   }
 }

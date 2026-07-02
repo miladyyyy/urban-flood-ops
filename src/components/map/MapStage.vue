@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import Feature from 'ol/Feature'
 import Map from 'ol/Map'
 import View from 'ol/View'
@@ -11,24 +11,37 @@ import Polygon from 'ol/geom/Polygon'
 import HeatmapLayer from 'ol/layer/Heatmap'
 import TileLayer from 'ol/layer/Tile'
 import VectorLayer from 'ol/layer/Vector'
-import Draw from 'ol/interaction/Draw'
+import DoubleClickZoom from 'ol/interaction/DoubleClickZoom'
+import Draw, { createBox } from 'ol/interaction/Draw'
+import DragPan from 'ol/interaction/DragPan'
 import { fromLonLat, toLonLat } from 'ol/proj'
 import VectorSource from 'ol/source/Vector'
 import XYZ from 'ol/source/XYZ'
 import { Circle, Fill, Icon, Stroke, Style, Text } from 'ol/style'
-import { NButton, NIcon, NRadioButton, NRadioGroup } from 'naive-ui'
+import { NButton, NIcon, NRadioButton, NRadioGroup, NTooltip } from 'naive-ui'
 import {
-  CreateOutline,
   LocateOutline,
   PauseOutline,
   PlayOutline,
   RefreshOutline,
   ScanOutline,
+  TrashOutline,
 } from '@vicons/ionicons5'
 
+import MapLayerCounts from '@/components/map/MapLayerCounts.vue'
+import MapLegend from '@/components/map/MapLegend.vue'
+import RiskAreaDrawEditor from '@/components/map/RiskAreaDrawEditor.vue'
+import SpatialSelectionOverlay from '@/components/map/SpatialSelectionOverlay.vue'
 import { WUHAN_CENTER } from '@/data/mockFloodData'
 import { useFloodStore } from '@/stores/flood'
-import { useMapStore, type BaseMapType, type MapFeatureRef } from '@/stores/map'
+import {
+  useMapStore,
+  type BaseMapType,
+  type LayerVisibility,
+  type MapFeatureRef,
+  type SelectionMode,
+  type SelectionResult,
+} from '@/stores/map'
 import type {
   Coordinate,
   DrainageFacility,
@@ -39,6 +52,12 @@ import type {
   RiskArea,
   RiskLevel,
 } from '@/types/flood'
+import { getEntityStatus } from '@/utils/floodLabels'
+import {
+  dedupeSelectionResults,
+  isFeatureInsideSelection,
+  isSelectableFeatureKind,
+} from '@/utils/spatialQuery'
 
 type MapFeatureKind = 'monitoring-station' | 'risk-area' | 'rescue-team' | 'drainage-facility'
 
@@ -59,16 +78,21 @@ let riskLayer: VectorLayer<VectorSource> | null = null
 let rescueLayer: VectorLayer<VectorSource> | null = null
 let drainageLayer: VectorLayer<VectorSource> | null = null
 let rainfallHeatmapLayer: HeatmapLayer | null = null
+let riskDraftLayer: VectorLayer<VectorSource> | null = null
 let selectionLayer: VectorLayer<VectorSource> | null = null
 let interactionLayer: VectorLayer<VectorSource> | null = null
 let trajectoryLayer: VectorLayer<VectorSource> | null = null
-let drawInteraction: Draw | null = null
+let selectionDrawInteraction: Draw | null = null
 let trajectoryFrameId: number | null = null
 let lastTrajectoryFrameTime = 0
+let spatialSelectionLayerSnapshot: LayerVisibility | null = null
 
+const mapRef = shallowRef<Map | null>(null)
+const riskDraftLayerRef = shallowRef<VectorLayer<VectorSource> | null>(null)
+const riskAreaDrawEditor = ref<InstanceType<typeof RiskAreaDrawEditor> | null>(null)
 const trajectoryProgress = ref(0)
 const isTrajectoryPlaying = ref(false)
-const isDrawingRiskArea = ref(false)
+const isRiskAreaEditing = ref(false)
 const activeTrajectoryTeamId = ref<string | null>(null)
 const activeTrajectoryTargetId = ref<string | null>(null)
 const trajectoryDuration = 6200
@@ -100,16 +124,24 @@ const layerCounts = computed(() => ({
   drainageFacilities: floodStore.filteredDrainageFacilities.length,
 }))
 
-const selectionSummary = computed(() => {
-  const results = mapStore.selectionResults
-
-  return {
-    total: results.length,
-    monitoringStations: results.filter((feature) => feature.kind === 'monitoring-station').length,
-    riskAreas: results.filter((feature) => feature.kind === 'risk-area').length,
-    rescueTeams: results.filter((feature) => feature.kind === 'rescue-team').length,
-    drainageFacilities: results.filter((feature) => feature.kind === 'drainage-facility').length,
+const mapInteractionMode = computed(() => {
+  if (isRiskAreaEditing.value) {
+    return 'risk-area-editing'
   }
+
+  if (mapStore.isSelecting || mapStore.selectionGeometry) {
+    return 'spatial-selection'
+  }
+
+  return 'normal'
+})
+
+const showMapReferencePanels = computed(() => mapInteractionMode.value === 'normal')
+
+const selectedUserRiskArea = computed(() => {
+  const entity = floodStore.selectedEntityDetail
+
+  return entity?.kind === 'risk-area' && entity.createdByUser ? entity : null
 })
 
 const activeTrajectoryTeam = computed(() =>
@@ -304,12 +336,22 @@ function createTrajectoryProgressStyle() {
 
 function createTrajectoryVehicleStyle() {
   return new Style({
-    image: new Circle({
-      radius: 9,
-      fill: new Fill({ color: '#f5d33f' }),
-      stroke: new Stroke({ color: '#ffffff', width: 3 }),
+    image: new Icon({
+      src: `data:image/svg+xml;utf8,${encodeURIComponent(`
+        <svg xmlns="http://www.w3.org/2000/svg" width="38" height="48" viewBox="0 0 38 48" fill="none">
+          <path d="M19 3 29 9c2 1.2 3 3.3 3 5.6v22.8c0 2.3-1.5 4.3-3.7 5L19 45l-9.3-2.6A5.2 5.2 0 0 1 6 37.4V14.6C6 12.3 7.2 10.2 9 9l10-6Z" fill="#F5D33F" stroke="#FFFFFF" stroke-width="2.4" stroke-linejoin="round"/>
+          <path d="M11 15.5 19 11l8 4.5v7H11v-7Z" fill="#173247" stroke="#FFFFFF" stroke-width="1.4" stroke-linejoin="round"/>
+          <path d="M11 29h16v8.5L19 40l-8-2.5V29Z" fill="#FFE56A" stroke="#FFFFFF" stroke-width="1.4" stroke-linejoin="round"/>
+          <path d="M19 5.8v7.8" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round"/>
+          <path d="M15 25h8" stroke="#F05B5B" stroke-width="3" stroke-linecap="round"/>
+          <path d="M9 17v6M29 17v6M9 31v5M29 31v5" stroke="#101418" stroke-width="3" stroke-linecap="round"/>
+          <path d="M15 33h8" stroke="#173247" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      `)}`,
+      anchor: [0.5, 0.5],
+      scale: 0.82,
     }),
-    text: createText('救援车', -18),
+    text: createText('救援车', -28),
   })
 }
 
@@ -338,6 +380,10 @@ function isSameFeatureRef(first: MapFeatureRef | null, second: MapFeatureRef | n
 
 function getBusinessLayers() {
   return [monitoringLayer, riskLayer, rescueLayer, drainageLayer]
+}
+
+function getSelectableLayers() {
+  return [monitoringLayer, riskLayer, rescueLayer]
 }
 
 function findRenderedFeature(refValue: MapFeatureRef | null): Feature<Geometry> | null {
@@ -575,21 +621,40 @@ function syncSelectionOverlay(selectedFeatures: Feature<Geometry>[] = []) {
   )
 }
 
-function collectFeaturesInCurrentExtent() {
-  if (!map) {
-    return []
+function readSelectionGeometry(geometry: Geometry, mode: SelectionMode) {
+  if (!(geometry instanceof Polygon)) {
+    return null
   }
 
-  const size = map.getSize()
+  return {
+    type: mode,
+    coordinates: normalizeDrawnCoordinates(geometry),
+  }
+}
 
-  if (!size) {
-    return []
+function createSelectionResult(feature: Feature<Geometry>): SelectionResult | null {
+  const refValue = readFeatureRef(feature)
+
+  if (!refValue || !isSelectableFeatureKind(refValue.kind)) {
+    return null
   }
 
-  const extent = map.getView().calculateExtent(size)
-  const layers = getBusinessLayers()
+  const entity = floodStore.findEntity(refValue.kind, refValue.id)
 
-  return layers.flatMap((layer) => {
+  if (!entity) {
+    return null
+  }
+
+  return {
+    kind: refValue.kind,
+    id: refValue.id,
+    name: entity.name,
+    status: getEntityStatus(entity),
+  }
+}
+
+function collectFeaturesInGeometry(selectionGeometry: Geometry) {
+  return getSelectableLayers().flatMap((layer) => {
     if (!layer?.getVisible()) {
       return []
     }
@@ -598,81 +663,142 @@ function collectFeaturesInCurrentExtent() {
       layer
         .getSource()
         ?.getFeatures()
-        .filter((feature): feature is Feature<Geometry> => {
-          const geometry = feature.getGeometry()
-          return Boolean(geometry?.intersectsExtent(extent))
-        }) ?? []
+        .filter((feature): feature is Feature<Geometry> =>
+          isFeatureInsideSelection(feature as Feature<Geometry>, selectionGeometry),
+        ) ?? []
     )
   })
 }
 
-function runViewportQuery() {
-  if (!map) {
+function finishSpatialSelection(geometry: Geometry) {
+  const selectionGeometry = readSelectionGeometry(geometry, mapStore.selectionMode)
+
+  if (!selectionGeometry) {
+    stopSpatialSelection()
     return
   }
 
-  const size = map.getSize()
-
-  if (!size) {
-    return
-  }
-
-  const selectedFeatures = collectFeaturesInCurrentExtent()
-  const mapExtent = map.getView().calculateExtent(size)
-  const minX = mapExtent[0] ?? 0
-  const minY = mapExtent[1] ?? 0
-  const maxX = mapExtent[2] ?? minX
-  const maxY = mapExtent[3] ?? minY
-  const toQueryCoordinate = (coordinate: number[]): Coordinate => {
-    const lonLat = toLonLat(coordinate)
-    const longitude = lonLat[0] ?? 0
-    const latitude = lonLat[1] ?? 0
-
-    return [Number(longitude.toFixed(6)), Number(latitude.toFixed(6))]
-  }
-  const queryGeometry = {
-    type: 'box' as const,
-    coordinates: [
-      toQueryCoordinate([minX, minY]),
-      toQueryCoordinate([maxX, minY]),
-      toQueryCoordinate([maxX, maxY]),
-      toQueryCoordinate([minX, maxY]),
-      toQueryCoordinate([minX, minY]),
-    ],
-  }
-
-  const uniqueResults: MapFeatureRef[] = Array.from(
-    new globalThis.Map(
-      selectedFeatures.map((feature) => {
-        const kind = feature.get('floodKind') as MapFeatureKind
-        const id = feature.get('floodId') as string
-        return [`${kind}-${id}`, { kind, id }]
-      }),
-    ).values(),
+  const selectedFeatures = collectFeaturesInGeometry(geometry)
+  const results = dedupeSelectionResults(
+    selectedFeatures
+      .map((feature) => createSelectionResult(feature))
+      .filter((result): result is SelectionResult => Boolean(result)),
   )
 
-  mapStore.setSelectionResults(queryGeometry, uniqueResults)
+  mapStore.setSelectionResults(selectionGeometry, results)
   syncSelectionOverlay(selectedFeatures)
+  stopSpatialSelection(false)
 }
 
-function clearViewportQuery() {
+function applySpatialSelectionLayerFocus() {
+  if (!spatialSelectionLayerSnapshot) {
+    spatialSelectionLayerSnapshot = { ...mapStore.layerVisibility }
+  }
+
+  mapStore.setLayerVisibility({
+    ...mapStore.layerVisibility,
+    monitoringStations: true,
+    riskAreas: true,
+    rescueTeams: true,
+    drainageFacilities: false,
+    rainfallHeatmap: false,
+  })
+}
+
+function restoreSpatialSelectionLayerVisibility() {
+  if (!spatialSelectionLayerSnapshot) {
+    return
+  }
+
+  mapStore.setLayerVisibility(spatialSelectionLayerSnapshot)
+  spatialSelectionLayerSnapshot = null
+}
+
+function stopSpatialSelection(clearDraft = true, restoreLayers = false) {
+  mapStore.stopSelecting()
+
+  if (selectionDrawInteraction && map) {
+    map.removeInteraction(selectionDrawInteraction)
+  }
+
+  selectionDrawInteraction = null
+  setDrawNavigationEnabled(true)
+
+  if (restoreLayers) {
+    restoreSpatialSelectionLayerVisibility()
+  }
+
+  if (clearDraft && mapStore.selectionResults.length === 0) {
+    syncSelectionOverlay()
+  }
+}
+
+function startSpatialSelection(mode = mapStore.selectionMode) {
+  if (!map || !selectionLayer) {
+    return
+  }
+
+  riskAreaDrawEditor.value?.stopEditing(false, true)
+  stopSpatialSelection(true, false)
+  mapStore.clearSelectionResults()
+  applySpatialSelectionLayerFocus()
+  mapStore.startSelecting(mode)
+  setDrawNavigationEnabled(false)
+  selectionLayer.getSource()?.clear()
+  selectionDrawInteraction = new Draw({
+    source: selectionLayer.getSource() ?? undefined,
+    type: mode === 'box' ? 'Circle' : 'Polygon',
+    geometryFunction: mode === 'box' ? createBox() : undefined,
+  })
+
+  selectionDrawInteraction.on('drawend', (event) => {
+    const geometry = event.feature.getGeometry()
+
+    if (!geometry) {
+      stopSpatialSelection()
+      return
+    }
+
+    window.setTimeout(() => finishSpatialSelection(geometry))
+  })
+
+  map.addInteraction(selectionDrawInteraction)
+}
+
+function toggleSpatialSelection() {
+  if (mapStore.isSelecting) {
+    stopSpatialSelection(true, true)
+    return
+  }
+
+  startSpatialSelection()
+}
+
+function setSpatialSelectionMode(mode: SelectionMode) {
+  mapStore.setSelectionMode(mode)
+
+  if (mapStore.isSelecting) {
+    startSpatialSelection(mode)
+  }
+}
+
+function clearSpatialSelection() {
+  stopSpatialSelection(true, true)
   mapStore.clearSelectionResults()
   syncSelectionOverlay()
 }
 
-function formatReportTime() {
-  const now = new Date()
-  const date = [
-    now.getFullYear(),
-    String(now.getMonth() + 1).padStart(2, '0'),
-    String(now.getDate()).padStart(2, '0'),
-  ].join('-')
-  const time = [
-    String(now.getHours()).padStart(2, '0'),
-    String(now.getMinutes()).padStart(2, '0'),
-  ].join(':')
+function selectSpatialResult(result: SelectionResult) {
+  floodStore.selectEntity(result.kind, result.id)
+  mapStore.setSelectedFeature({ kind: result.kind, id: result.id })
+}
 
-  return `${date} ${time}`
+function setDrawNavigationEnabled(enabled: boolean) {
+  map?.getInteractions().forEach((interaction) => {
+    if (interaction instanceof DragPan || interaction instanceof DoubleClickZoom) {
+      interaction.setActive(enabled)
+    }
+  })
 }
 
 function normalizeDrawnCoordinates(geometry: Polygon): Coordinate[] {
@@ -694,28 +820,6 @@ function normalizeDrawnCoordinates(geometry: Polygon): Coordinate[] {
   return coordinates
 }
 
-function createUserRiskArea(coordinates: Coordinate[]): RiskArea {
-  const nextIndex =
-    floodStore.riskAreas.filter((area) => area.createdByUser || area.id.startsWith('user-risk-'))
-      .length + 1
-  const affectedArea = Math.max(0.2, Number((coordinates.length * 0.12).toFixed(1)))
-
-  return {
-    id: `user-risk-${Date.now()}`,
-    kind: 'risk-area',
-    name: `人工上报积水区-${nextIndex}`,
-    district: '现场上报',
-    level: 'moderate',
-    coordinates,
-    affectedArea,
-    affectedPopulation: Math.round(affectedArea * 850),
-    reportedAt: formatReportTime(),
-    source: 'field-report',
-    disposalStatus: 'reported',
-    createdByUser: true,
-  }
-}
-
 function selectRiskArea(area: RiskArea) {
   const featureRef = { kind: area.kind, id: area.id }
 
@@ -723,64 +827,54 @@ function selectRiskArea(area: RiskArea) {
   mapStore.setSelectedFeature(featureRef)
 }
 
-function stopDrawingRiskArea() {
-  isDrawingRiskArea.value = false
-
-  if (drawInteraction && map) {
-    map.removeInteraction(drawInteraction)
-  }
-
-  drawInteraction = null
+function prepareRiskAreaDrawEditing() {
+  stopSpatialSelection(true, true)
+  mapStore.clearSelectionResults()
+  syncSelectionOverlay()
+  floodStore.clearSelectedEntity()
+  mapStore.setSelectedFeature(null)
+  mapStore.setHoveredFeature(null)
+  syncInteractionOverlay()
 }
 
-function startDrawingRiskArea() {
-  if (!map || !riskLayer) {
-    return
-  }
+function handleRiskAreaDrawActiveChange(active: boolean) {
+  isRiskAreaEditing.value = active
+}
 
-  stopDrawingRiskArea()
-  isDrawingRiskArea.value = true
-  drawInteraction = new Draw({
-    source: riskLayer.getSource() ?? undefined,
-    type: 'Polygon',
-  })
+function handleRiskAreaDrawSubmit(areas: RiskArea[]) {
+  areas.forEach((area) => floodStore.addRiskArea(area))
 
-  drawInteraction.on('drawend', (event) => {
-    const geometry = event.feature.getGeometry()
+  const firstArea = areas[0]
 
-    if (!(geometry instanceof Polygon)) {
-      stopDrawingRiskArea()
-      return
-    }
-
-    const coordinates = normalizeDrawnCoordinates(geometry)
-
-    if (coordinates.length < 4) {
-      stopDrawingRiskArea()
-      return
-    }
-
-    const area = createUserRiskArea(coordinates)
-    floodStore.addRiskArea(area)
-    selectRiskArea(area)
+  if (firstArea) {
+    selectRiskArea(firstArea)
     window.setTimeout(() => {
       syncBusinessFeatures()
       focusSelectedFeature()
     })
-    stopDrawingRiskArea()
-  })
-
-  map.addInteraction(drawInteraction)
+  }
 }
 
-function toggleDrawingRiskArea() {
-  if (isDrawingRiskArea.value) {
-    stopDrawingRiskArea()
+function deleteSelectedUserRiskArea() {
+  const area = selectedUserRiskArea.value
+
+  if (!area) {
     return
   }
 
-  startDrawingRiskArea()
+  const featureRef = { kind: area.kind, id: area.id }
+
+  if (!floodStore.removeUserRiskArea(area.id)) {
+    return
+  }
+
+  mapStore.removeSelectionResult(featureRef)
+  mapStore.setSelectedFeature(null)
+  mapStore.setHoveredFeature(null)
+  syncBusinessFeatures()
+  syncSelectionOverlay()
 }
+
 
 function getRiskAreaCenter(area: RiskArea): Coordinate {
   const coordinates = area.coordinates.slice(0, -1)
@@ -901,6 +995,14 @@ function prepareTrajectory() {
   return true
 }
 
+function clearTrajectory() {
+  pauseTrajectory()
+  trajectoryLayer?.getSource()?.clear()
+  trajectoryProgress.value = 0
+  activeTrajectoryTeamId.value = null
+  activeTrajectoryTargetId.value = null
+}
+
 function stepTrajectory(timestamp: number) {
   if (!isTrajectoryPlaying.value) {
     return
@@ -916,9 +1018,7 @@ function stepTrajectory(timestamp: number) {
   syncTrajectoryLayer()
 
   if (trajectoryProgress.value >= 1) {
-    isTrajectoryPlaying.value = false
-    lastTrajectoryFrameTime = 0
-    trajectoryFrameId = null
+    clearTrajectory()
     return
   }
 
@@ -1014,7 +1114,7 @@ function bindViewSync(nextMap: Map) {
 
 function bindFeatureInteractions(nextMap: Map) {
   nextMap.on('pointermove', (event) => {
-    if (event.dragging) {
+    if (event.dragging || mapStore.isSelecting || isRiskAreaEditing.value) {
       return
     }
 
@@ -1030,7 +1130,12 @@ function bindFeatureInteractions(nextMap: Map) {
   })
 
   nextMap.on('click', (event) => {
-    if (isDrawingRiskArea.value) {
+    if (isRiskAreaEditing.value) {
+      riskAreaDrawEditor.value?.handleMapClick(event)
+      return
+    }
+
+    if (mapStore.isSelecting) {
       return
     }
 
@@ -1112,6 +1217,11 @@ function initMap() {
     source: new VectorSource(),
     zIndex: 80,
   })
+  riskDraftLayer = new VectorLayer({
+    source: new VectorSource(),
+    zIndex: 85,
+  })
+  riskDraftLayerRef.value = riskDraftLayer
   selectionLayer = new VectorLayer({
     source: new VectorSource(),
     zIndex: 90,
@@ -1132,6 +1242,7 @@ function initMap() {
       rainfallHeatmapLayer,
       rescueLayer,
       trajectoryLayer,
+      riskDraftLayer,
       selectionLayer,
       interactionLayer,
     ],
@@ -1143,6 +1254,7 @@ function initMap() {
     }),
     controls: [],
   })
+  mapRef.value = map
 
   bindViewSync(map)
   bindFeatureInteractions(map)
@@ -1156,9 +1268,12 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   pauseTrajectory()
-  stopDrawingRiskArea()
+  stopSpatialSelection(true, true)
+  riskAreaDrawEditor.value?.stopEditing(false, true)
   map?.setTarget(undefined)
   map = null
+  mapRef.value = null
+  riskDraftLayerRef.value = null
 })
 
 watch(
@@ -1217,100 +1332,118 @@ watch(
           {{ option.label }}
         </n-radio-button>
       </n-radio-group>
-      <n-button quaternary circle size="small" title="定位至武汉中心" @click="locateToWuhan">
-        <template #icon>
-          <n-icon>
-            <LocateOutline />
-          </n-icon>
+      <n-tooltip trigger="hover">
+        <template #trigger>
+          <n-button quaternary circle size="small" @click="locateToWuhan">
+            <template #icon>
+              <n-icon>
+                <LocateOutline />
+              </n-icon>
+            </template>
+          </n-button>
         </template>
-      </n-button>
-      <n-button quaternary circle size="small" title="空间查询" @click="runViewportQuery">
-        <template #icon>
-          <n-icon>
-            <ScanOutline />
-          </n-icon>
+        定位至武汉中心
+      </n-tooltip>
+      <n-tooltip trigger="hover">
+        <template #trigger>
+          <n-button
+            quaternary
+            circle
+            size="small"
+            :type="mapStore.isSelecting ? 'primary' : 'default'"
+            @click="toggleSpatialSelection"
+          >
+            <template #icon>
+              <n-icon>
+                <ScanOutline />
+              </n-icon>
+            </template>
+          </n-button>
         </template>
-      </n-button>
-      <n-button
-        quaternary
-        circle
+        {{ mapStore.isSelecting ? '退出空间选择' : '空间选择' }}
+      </n-tooltip>
+      <n-radio-group
+        v-if="mapStore.isSelecting || mapStore.selectionGeometry"
+        :value="mapStore.selectionMode"
         size="small"
-        :type="isDrawingRiskArea ? 'primary' : 'default'"
-        :title="isDrawingRiskArea ? '退出绘制积水区' : '绘制积水区'"
-        @click="toggleDrawingRiskArea"
+        @update:value="(value) => setSpatialSelectionMode(value as SelectionMode)"
       >
-        <template #icon>
-          <n-icon>
-            <CreateOutline />
-          </n-icon>
+        <n-radio-button value="box">矩形</n-radio-button>
+        <n-radio-button value="polygon">多边形</n-radio-button>
+      </n-radio-group>
+      <RiskAreaDrawEditor
+        ref="riskAreaDrawEditor"
+        :map="mapRef"
+        :draft-layer="riskDraftLayerRef"
+        @before-start="prepareRiskAreaDrawEditing"
+        @active-change="handleRiskAreaDrawActiveChange"
+        @submitted="handleRiskAreaDrawSubmit"
+      />
+      <n-tooltip trigger="hover">
+        <template #trigger>
+          <n-button
+            quaternary
+            circle
+            size="small"
+            @click="isTrajectoryPlaying ? pauseTrajectory() : playTrajectory()"
+          >
+            <template #icon>
+              <n-icon>
+                <PauseOutline v-if="isTrajectoryPlaying" />
+                <PlayOutline v-else />
+              </n-icon>
+            </template>
+          </n-button>
         </template>
-      </n-button>
-      <n-button
-        quaternary
-        circle
-        size="small"
-        :title="isTrajectoryPlaying ? '暂停轨迹回放' : '播放救援轨迹'"
-        @click="isTrajectoryPlaying ? pauseTrajectory() : playTrajectory()"
-      >
-        <template #icon>
-          <n-icon>
-            <PauseOutline v-if="isTrajectoryPlaying" />
-            <PlayOutline v-else />
-          </n-icon>
+        {{ isTrajectoryPlaying ? '暂停轨迹回放' : '播放救援轨迹' }}
+      </n-tooltip>
+      <n-tooltip trigger="hover">
+        <template #trigger>
+          <n-button quaternary circle size="small" @click="resetTrajectory">
+            <template #icon>
+              <n-icon>
+                <RefreshOutline />
+              </n-icon>
+            </template>
+          </n-button>
         </template>
-      </n-button>
-      <n-button quaternary circle size="small" title="重置轨迹" @click="resetTrajectory">
-        <template #icon>
-          <n-icon>
-            <RefreshOutline />
-          </n-icon>
+        重置轨迹
+      </n-tooltip>
+      <n-tooltip v-if="selectedUserRiskArea && !isRiskAreaEditing" trigger="hover">
+        <template #trigger>
+          <n-button quaternary circle size="small" type="error" @click="deleteSelectedUserRiskArea">
+            <template #icon>
+              <n-icon>
+                <TrashOutline />
+              </n-icon>
+            </template>
+          </n-button>
         </template>
-      </n-button>
+        删除当前绘制积水区
+      </n-tooltip>
     </div>
 
     <div ref="mapTarget" class="map-stage__map" />
+    <div id="risk-draw-editor-target" />
 
-    <div v-if="isDrawingRiskArea" class="map-stage__draw-hint">
-      <strong>绘制积水区</strong>
-      <span>单击添加边界点，双击完成上报</span>
+    <div v-if="mapStore.isSelecting" class="map-stage__draw-hint">
+      <strong>空间选择</strong>
+      <span>
+        {{ mapStore.selectionMode === 'box' ? '拖拽绘制查询矩形' : '单击添加点，双击完成圈选' }}
+      </span>
     </div>
 
-    <div class="map-stage__legend">
-      <span><i class="legend-dot legend-dot--normal" />正常</span>
-      <span><i class="legend-dot legend-dot--warning" />预警</span>
-      <span><i class="legend-dot legend-dot--critical" />危急</span>
-      <span><i class="legend-line" />排水管网</span>
-    </div>
+    <MapLegend v-if="showMapReferencePanels" />
 
-    <div class="map-stage__counts">
-      <div>
-        <strong>{{ layerCounts.monitoringStations }}</strong>
-        <span>站点</span>
-      </div>
-      <div>
-        <strong>{{ layerCounts.riskAreas }}</strong>
-        <span>险情</span>
-      </div>
-      <div>
-        <strong>{{ layerCounts.rescueTeams }}</strong>
-        <span>队伍</span>
-      </div>
-      <div>
-        <strong>{{ layerCounts.drainageFacilities }}</strong>
-        <span>设施</span>
-      </div>
-    </div>
+    <MapLayerCounts
+      v-if="showMapReferencePanels"
+      :monitoring-stations="layerCounts.monitoringStations"
+      :risk-areas="layerCounts.riskAreas"
+      :rescue-teams="layerCounts.rescueTeams"
+      :drainage-facilities="layerCounts.drainageFacilities"
+    />
 
-    <div v-if="selectionSummary.total > 0" class="map-stage__query">
-      <div>
-        <strong>空间查询</strong>
-        <span>
-          {{ selectionSummary.total }} 项 · 站点 {{ selectionSummary.monitoringStations }} / 险情
-          {{ selectionSummary.riskAreas }} / 队伍 {{ selectionSummary.rescueTeams }}
-        </span>
-      </div>
-      <button type="button" @click="clearViewportQuery">清除</button>
-    </div>
+    <SpatialSelectionOverlay @clear="clearSpatialSelection" @select="selectSpatialResult" />
 
     <div v-if="activeTrajectoryTeam" class="map-stage__trajectory">
       <div>
@@ -1388,128 +1521,6 @@ watch(
   margin-top: 3px;
   color: #9cd7ff;
   font-size: 12px;
-}
-
-.map-stage__legend,
-.map-stage__counts {
-  position: absolute;
-  z-index: 1;
-  right: 14px;
-  display: grid;
-  border: 1px solid #28323d;
-  border-radius: 8px;
-  background: rgb(16 20 24 / 86%);
-  backdrop-filter: blur(8px);
-}
-
-.map-stage__legend {
-  top: 14px;
-  gap: 8px;
-  padding: 10px 12px;
-}
-
-.map-stage__legend span {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: #d3deea;
-  font-size: 12px;
-}
-
-.legend-dot {
-  width: 10px;
-  height: 10px;
-  border: 2px solid #ffffff;
-  border-radius: 50%;
-}
-
-.legend-dot--normal {
-  background: #35c46f;
-}
-
-.legend-dot--warning {
-  background: #f5b53f;
-}
-
-.legend-dot--critical {
-  background: #f05b5b;
-}
-
-.legend-line {
-  width: 18px;
-  height: 0;
-  border-top: 3px solid #35c46f;
-}
-
-.map-stage__counts {
-  bottom: 52px;
-  grid-template-columns: repeat(4, 58px);
-  padding: 10px;
-}
-
-.map-stage__counts div {
-  text-align: center;
-}
-
-.map-stage__counts strong,
-.map-stage__counts span {
-  display: block;
-}
-
-.map-stage__counts strong {
-  color: #f5f8fb;
-  font-size: 18px;
-  line-height: 1;
-}
-
-.map-stage__counts span {
-  margin-top: 4px;
-  color: #91a4b7;
-  font-size: 12px;
-}
-
-.map-stage__query {
-  position: absolute;
-  z-index: 1;
-  right: 14px;
-  bottom: 108px;
-  display: flex;
-  max-width: min(380px, calc(100% - 28px));
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 10px 12px;
-  border: 1px solid #31536d;
-  border-radius: 8px;
-  background: rgb(16 20 24 / 88%);
-  backdrop-filter: blur(8px);
-}
-
-.map-stage__query strong,
-.map-stage__query span {
-  display: block;
-}
-
-.map-stage__query strong {
-  color: #f5f8fb;
-  font-size: 13px;
-}
-
-.map-stage__query span {
-  margin-top: 3px;
-  color: #9fb1c3;
-  font-size: 12px;
-}
-
-.map-stage__query button {
-  flex: 0 0 auto;
-  height: 26px;
-  padding: 0 9px;
-  border: 1px solid #31536d;
-  border-radius: 6px;
-  color: #9cd7ff;
-  background: #132534;
-  cursor: pointer;
 }
 
 .map-stage__trajectory {

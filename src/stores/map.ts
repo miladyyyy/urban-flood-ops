@@ -18,6 +18,13 @@ export interface MapFeatureRef {
   id: string
 }
 
+export type SelectionMode = 'box' | 'polygon'
+
+export interface SelectionResult extends MapFeatureRef {
+  name: string
+  status: string
+}
+
 export interface LayerVisibility {
   monitoringStations: boolean
   riskAreas: boolean
@@ -27,7 +34,7 @@ export interface LayerVisibility {
 }
 
 export interface SelectionGeometry {
-  type: 'box' | 'polygon'
+  type: SelectionMode
   coordinates: Coordinate[]
 }
 
@@ -46,8 +53,10 @@ export const useMapStore = defineStore('map', () => {
   const layerVisibility = ref<LayerVisibility>(defaultLayerVisibility())
   const hoveredFeature = ref<MapFeatureRef | null>(null)
   const selectedFeature = ref<MapFeatureRef | null>(null)
+  const selectionMode = ref<SelectionMode>('box')
+  const isSelecting = ref(false)
   const selectionGeometry = ref<SelectionGeometry | null>(null)
-  const selectionResults = ref<MapFeatureRef[]>([])
+  const selectionResults = ref<SelectionResult[]>([])
 
   // 给地图组件和控制面板一个统一的可见图层列表，避免各处重复遍历 visibility 对象。
   const visibleBusinessLayers = computed(() =>
@@ -55,6 +64,14 @@ export const useMapStore = defineStore('map', () => {
       .filter(([, visible]) => visible)
       .map(([layer]) => layer as BusinessLayerKey),
   )
+
+  const selectionSummary = computed(() => ({
+    total: selectionResults.value.length,
+    monitoringStations: selectionResults.value.filter((feature) => feature.kind === 'monitoring-station')
+      .length,
+    riskAreas: selectionResults.value.filter((feature) => feature.kind === 'risk-area').length,
+    rescueTeams: selectionResults.value.filter((feature) => feature.kind === 'rescue-team').length,
+  }))
 
   function setView(nextCenter: Coordinate, nextZoom = zoom.value) {
     // 使用新数组写入，确保外部坐标数组不会被 OpenLayers 或调用方意外共享修改。
@@ -78,6 +95,10 @@ export const useMapStore = defineStore('map', () => {
     }
   }
 
+  function setLayerVisibility(nextVisibility: LayerVisibility) {
+    layerVisibility.value = { ...nextVisibility }
+  }
+
   function toggleLayer(layer: BusinessLayerKey) {
     setLayerVisible(layer, !layerVisibility.value[layer])
   }
@@ -94,14 +115,35 @@ export const useMapStore = defineStore('map', () => {
     selectedFeature.value = feature
   }
 
-  function setSelectionResults(geometry: SelectionGeometry, results: MapFeatureRef[]) {
+  function setSelectionMode(mode: SelectionMode) {
+    selectionMode.value = mode
+  }
+
+  function startSelecting(mode = selectionMode.value) {
+    selectionMode.value = mode
+    isSelecting.value = true
+  }
+
+  function stopSelecting() {
+    isSelecting.value = false
+  }
+
+  function setSelectionResults(geometry: SelectionGeometry, results: SelectionResult[]) {
     selectionGeometry.value = geometry
     selectionResults.value = results
+    isSelecting.value = false
+  }
+
+  function removeSelectionResult(feature: MapFeatureRef) {
+    selectionResults.value = selectionResults.value.filter(
+      (result) => result.kind !== feature.kind || result.id !== feature.id,
+    )
   }
 
   function clearSelectionResults() {
     selectionGeometry.value = null
     selectionResults.value = []
+    isSelecting.value = false
   }
 
   return {
@@ -111,18 +153,26 @@ export const useMapStore = defineStore('map', () => {
     layerVisibility,
     hoveredFeature,
     selectedFeature,
+    selectionMode,
+    isSelecting,
     selectionGeometry,
     selectionResults,
     visibleBusinessLayers,
+    selectionSummary,
     setView,
     setZoom,
     setBaseMap,
     setLayerVisible,
+    setLayerVisibility,
     toggleLayer,
     resetLayerVisibility,
     setHoveredFeature,
     setSelectedFeature,
+    setSelectionMode,
+    startSelecting,
+    stopSelecting,
     setSelectionResults,
+    removeSelectionResult,
     clearSelectionResults,
   }
 })

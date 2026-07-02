@@ -49,6 +49,7 @@ export const useMapStore = defineStore('map', () => {
   const selectionGeometry = ref<SelectionGeometry | null>(null)
   const selectionResults = ref<MapFeatureRef[]>([])
 
+  // 给地图组件和控制面板一个统一的可见图层列表，避免各处重复遍历 visibility 对象。
   const visibleBusinessLayers = computed(() =>
     Object.entries(layerVisibility.value)
       .filter(([, visible]) => visible)
@@ -56,6 +57,7 @@ export const useMapStore = defineStore('map', () => {
   )
 
   function setView(nextCenter: Coordinate, nextZoom = zoom.value) {
+    // 使用新数组写入，确保外部坐标数组不会被 OpenLayers 或调用方意外共享修改。
     center.value = [...nextCenter]
     zoom.value = nextZoom
   }
@@ -69,6 +71,7 @@ export const useMapStore = defineStore('map', () => {
   }
 
   function setLayerVisible(layer: BusinessLayerKey, visible: boolean) {
+    // 整体替换对象，便于 watch 精准捕捉图层开关变化。
     layerVisibility.value = {
       ...layerVisibility.value,
       [layer]: visible,

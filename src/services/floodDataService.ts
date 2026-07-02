@@ -26,6 +26,7 @@ export class MockServiceError extends Error {
 }
 
 function cloneData<T>(data: T): T {
+  // 返回独立副本，避免页面侧误改静态 mock 源数据，影响后续重试或测试断言。
   return structuredClone(data)
 }
 
@@ -36,6 +37,7 @@ function simulateRequest<T>(
 ): Promise<T> {
   const { delayMs = 320, shouldFail = false } = options
 
+  // 用统一的模拟请求入口承载加载态、错误态和重试流程，后续替换真实接口时只需收敛这里。
   return new Promise((resolve, reject) => {
     window.setTimeout(() => {
       if (shouldFail) {

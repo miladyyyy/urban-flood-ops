@@ -1,15 +1,584 @@
 <script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import Feature from 'ol/Feature'
+import Map from 'ol/Map'
+import View from 'ol/View'
+import Geometry from 'ol/geom/Geometry'
+import LineString from 'ol/geom/LineString'
+import Point from 'ol/geom/Point'
+import Polygon from 'ol/geom/Polygon'
+import TileLayer from 'ol/layer/Tile'
+import VectorLayer from 'ol/layer/Vector'
+import { fromLonLat, toLonLat } from 'ol/proj'
+import VectorSource from 'ol/source/Vector'
+import XYZ from 'ol/source/XYZ'
+import { Circle, Fill, Icon, Stroke, Style, Text } from 'ol/style'
 import { NButton, NIcon, NRadioButton, NRadioGroup } from 'naive-ui'
-import { LocateOutline, MapOutline, ScanOutline } from '@vicons/ionicons5'
+import { LocateOutline, ScanOutline } from '@vicons/ionicons5'
 
-import { useMapStore, type BaseMapType } from '@/stores/map'
+import { WUHAN_CENTER } from '@/data/mockFloodData'
+import { useFloodStore } from '@/stores/flood'
+import { useMapStore, type BaseMapType, type MapFeatureRef } from '@/stores/map'
+import type {
+  Coordinate,
+  DrainageFacility,
+  MonitoringStation,
+  MonitoringStationStatus,
+  RescueTeam,
+  RescueTeamStatus,
+  RiskArea,
+  RiskLevel,
+} from '@/types/flood'
 
+type MapFeatureKind = 'monitoring-station' | 'risk-area' | 'rescue-team' | 'drainage-facility'
+
+const floodStore = useFloodStore()
 const mapStore = useMapStore()
+const mapTarget = ref<HTMLElement | null>(null)
 
 const baseMapOptions: Array<{ label: string; value: BaseMapType }> = [
   { label: '矢量', value: 'vector' },
   { label: '影像', value: 'satellite' },
 ]
+
+let map: Map | null = null
+let vectorBaseLayer: TileLayer<XYZ> | null = null
+let satelliteBaseLayer: TileLayer<XYZ> | null = null
+let monitoringLayer: VectorLayer<VectorSource> | null = null
+let riskLayer: VectorLayer<VectorSource> | null = null
+let rescueLayer: VectorLayer<VectorSource> | null = null
+let drainageLayer: VectorLayer<VectorSource> | null = null
+let selectionLayer: VectorLayer<VectorSource> | null = null
+
+const stationColorMap: Record<MonitoringStationStatus, string> = {
+  normal: '#35c46f',
+  warning: '#f5b53f',
+  critical: '#f05b5b',
+}
+
+const riskColorMap: Record<RiskLevel, string> = {
+  minor: '#2aa7ff',
+  moderate: '#f5d33f',
+  severe: '#ff8a32',
+  critical: '#f05b5b',
+}
+
+const teamColorMap: Record<RescueTeamStatus, string> = {
+  standby: '#35c46f',
+  departed: '#2aa7ff',
+  arrived: '#9cd7ff',
+  returning: '#a9b8c7',
+}
+
+const layerCounts = computed(() => ({
+  monitoringStations: floodStore.filteredMonitoringStations.length,
+  riskAreas: floodStore.filteredRiskAreas.length,
+  rescueTeams: floodStore.filteredRescueTeams.length,
+  drainageFacilities: floodStore.filteredDrainageFacilities.length,
+}))
+
+const selectionSummary = computed(() => {
+  const results = mapStore.selectionResults
+
+  return {
+    total: results.length,
+    monitoringStations: results.filter((feature) => feature.kind === 'monitoring-station').length,
+    riskAreas: results.filter((feature) => feature.kind === 'risk-area').length,
+    rescueTeams: results.filter((feature) => feature.kind === 'rescue-team').length,
+    drainageFacilities: results.filter((feature) => feature.kind === 'drainage-facility').length,
+  }
+})
+
+function createText(label: string, offsetY: number) {
+  // 文本描边保证标签在深色底图、影像底图和半透明面图层上都能读清。
+  return new Text({
+    text: label,
+    offsetY,
+    font: '12px sans-serif',
+    fill: new Fill({ color: '#f5f8fb' }),
+    stroke: new Stroke({ color: 'rgba(16, 20, 24, 0.88)', width: 4 }),
+  })
+}
+
+function createStationStyle(status: MonitoringStationStatus, label: string) {
+  const color = stationColorMap[status]
+
+  return new Style({
+    image: new Circle({
+      radius: status === 'critical' ? 8 : 7,
+      fill: new Fill({ color }),
+      stroke: new Stroke({ color: '#ffffff', width: 2 }),
+    }),
+    text: createText(label, -18),
+  })
+}
+
+function createRiskStyle(level: RiskLevel, label: string) {
+  const color = riskColorMap[level]
+
+  return new Style({
+    fill: new Fill({ color: `${color}55` }),
+    stroke: new Stroke({ color, width: level === 'critical' ? 3 : 2 }),
+    text: createText(label, 0),
+  })
+}
+
+function createTeamStyle(status: RescueTeamStatus, label: string) {
+  const color = teamColorMap[status]
+
+  // 使用内联 SVG 避免额外图片资源，同时可按队伍状态动态改色。
+  return new Style({
+    image: new Icon({
+      src: `data:image/svg+xml;utf8,${encodeURIComponent(`
+        <svg xmlns="http://www.w3.org/2000/svg" width="34" height="34" viewBox="0 0 34 34">
+          <path d="M17 2 31 10v14L17 32 3 24V10Z" fill="${color}" stroke="white" stroke-width="2"/>
+          <path d="M17 9v16M9 17h16" stroke="#10202c" stroke-width="3" stroke-linecap="round"/>
+        </svg>
+      `)}`,
+      scale: 0.82,
+    }),
+    text: createText(label, -22),
+  })
+}
+
+function createDrainagePointStyle(status: DrainageFacility['status'], label: string) {
+  const color = status === 'running' ? '#35c46f' : status === 'limited' ? '#f5b53f' : '#f05b5b'
+
+  return new Style({
+    image: new Circle({
+      radius: 6,
+      fill: new Fill({ color }),
+      stroke: new Stroke({ color: '#dceeff', width: 2 }),
+    }),
+    text: createText(label, -16),
+  })
+}
+
+function createDrainageLineStyle(status: DrainageFacility['status']) {
+  const color = status === 'running' ? '#35c46f' : status === 'limited' ? '#f5b53f' : '#f05b5b'
+
+  return new Style({
+    stroke: new Stroke({
+      color,
+      width: 4,
+      lineDash: status === 'offline' ? [8, 8] : undefined,
+    }),
+  })
+}
+
+function createSelectionAreaStyle() {
+  return new Style({
+    fill: new Fill({ color: 'rgba(67, 173, 245, 0.12)' }),
+    stroke: new Stroke({
+      color: '#43adf5',
+      width: 2,
+      lineDash: [8, 6],
+    }),
+  })
+}
+
+function createSelectedFeatureStyle(geometry: Geometry) {
+  if (geometry instanceof Polygon) {
+    return new Style({
+      fill: new Fill({ color: 'rgba(67, 173, 245, 0.2)' }),
+      stroke: new Stroke({ color: '#9cd7ff', width: 4 }),
+    })
+  }
+
+  if (geometry instanceof LineString) {
+    return new Style({
+      stroke: new Stroke({ color: '#9cd7ff', width: 7 }),
+    })
+  }
+
+  return new Style({
+    image: new Circle({
+      radius: 11,
+      fill: new Fill({ color: 'rgba(67, 173, 245, 0.32)' }),
+      stroke: new Stroke({ color: '#ffffff', width: 3 }),
+    }),
+  })
+}
+
+function createFeatureProperties(kind: MapFeatureKind, id: string) {
+  // 所有 OpenLayers feature 都挂同一组业务标识，后续点击、hover 和列表联动可统一读取。
+  return {
+    floodKind: kind,
+    floodId: id,
+  }
+}
+
+function syncMonitoringFeatures() {
+  // 筛选条件变化时重建站点 feature，保持地图内容与 Pinia 派生列表完全一致。
+  const source = monitoringLayer?.getSource()
+
+  if (!source) {
+    return
+  }
+
+  source.clear()
+  source.addFeatures(
+    floodStore.filteredMonitoringStations.map((station: MonitoringStation) => {
+      const feature = new Feature({
+        geometry: new Point(fromLonLat(station.position)),
+        ...createFeatureProperties(station.kind, station.id),
+      })
+      feature.setStyle(
+        createStationStyle(station.status, station.name.replace(/(雨量站|水位站)/, '')),
+      )
+      return feature
+    }),
+  )
+}
+
+function syncRiskFeatures() {
+  // 业务数据使用经纬度，渲染前统一转为 Web Mercator，避免不同图层坐标系混用。
+  const source = riskLayer?.getSource()
+
+  if (!source) {
+    return
+  }
+
+  source.clear()
+  source.addFeatures(
+    floodStore.filteredRiskAreas.map((area: RiskArea) => {
+      const feature = new Feature({
+        geometry: new Polygon([area.coordinates.map((coordinate) => fromLonLat(coordinate))]),
+        ...createFeatureProperties(area.kind, area.id),
+      })
+      feature.setStyle(createRiskStyle(area.level, area.name))
+      return feature
+    }),
+  )
+}
+
+function syncRescueFeatures() {
+  const source = rescueLayer?.getSource()
+
+  if (!source) {
+    return
+  }
+
+  source.clear()
+  source.addFeatures(
+    floodStore.filteredRescueTeams.map((team: RescueTeam) => {
+      const feature = new Feature({
+        geometry: new Point(fromLonLat(team.position)),
+        ...createFeatureProperties(team.kind, team.id),
+      })
+      feature.setStyle(createTeamStyle(team.status, team.name))
+      return feature
+    }),
+  )
+}
+
+function syncDrainageFeatures() {
+  // 排水设施可能是泵站点位，也可能是管网线段；同一设施可生成一个或多个 feature。
+  const source = drainageLayer?.getSource()
+
+  if (!source) {
+    return
+  }
+
+  source.clear()
+  source.addFeatures(
+    floodStore.filteredDrainageFacilities.flatMap((facility: DrainageFacility) => {
+      const features: Feature<Point | LineString>[] = []
+
+      if (facility.position) {
+        const pointFeature = new Feature({
+          geometry: new Point(fromLonLat(facility.position)),
+          ...createFeatureProperties(facility.kind, facility.id),
+        })
+        pointFeature.setStyle(createDrainagePointStyle(facility.status, facility.name))
+        features.push(pointFeature)
+      }
+
+      if (facility.path) {
+        const lineFeature = new Feature({
+          geometry: new LineString(facility.path.map((coordinate) => fromLonLat(coordinate))),
+          ...createFeatureProperties(facility.kind, facility.id),
+        })
+        lineFeature.setStyle(createDrainageLineStyle(facility.status))
+        features.push(lineFeature)
+      }
+
+      return features
+    }),
+  )
+}
+
+function syncBusinessFeatures() {
+  // 统一刷新业务图层，供初始化和筛选 watch 复用。
+  syncMonitoringFeatures()
+  syncRiskFeatures()
+  syncRescueFeatures()
+  syncDrainageFeatures()
+}
+
+function syncLayerVisibility() {
+  // 底图和业务图层共用一个同步函数，避免 UI 切换和初始化时出现显示状态不一致。
+  vectorBaseLayer?.setVisible(mapStore.baseMap === 'vector')
+  satelliteBaseLayer?.setVisible(mapStore.baseMap === 'satellite')
+  monitoringLayer?.setVisible(mapStore.layerVisibility.monitoringStations)
+  riskLayer?.setVisible(mapStore.layerVisibility.riskAreas)
+  rescueLayer?.setVisible(mapStore.layerVisibility.rescueTeams)
+  drainageLayer?.setVisible(mapStore.layerVisibility.drainageFacilities)
+}
+
+function syncSelectionOverlay(selectedFeatures: Feature<Geometry>[] = []) {
+  const source = selectionLayer?.getSource()
+
+  if (!source) {
+    return
+  }
+
+  source.clear()
+
+  const geometry = mapStore.selectionGeometry
+
+  if (geometry) {
+    const areaFeature = new Feature({
+      geometry: new Polygon([geometry.coordinates.map((coordinate) => fromLonLat(coordinate))]),
+    })
+    areaFeature.setStyle(createSelectionAreaStyle())
+    source.addFeature(areaFeature)
+  }
+
+  source.addFeatures(
+    selectedFeatures.map((feature) => {
+      const clonedGeometry = feature.getGeometry()?.clone()
+      const selectedFeature = new Feature({
+        geometry: clonedGeometry,
+      })
+
+      if (clonedGeometry) {
+        selectedFeature.setStyle(createSelectedFeatureStyle(clonedGeometry))
+      }
+
+      return selectedFeature
+    }),
+  )
+}
+
+function collectFeaturesInCurrentExtent() {
+  if (!map) {
+    return []
+  }
+
+  const size = map.getSize()
+
+  if (!size) {
+    return []
+  }
+
+  const extent = map.getView().calculateExtent(size)
+  const layers = [monitoringLayer, riskLayer, rescueLayer, drainageLayer]
+
+  return layers.flatMap((layer) => {
+    if (!layer?.getVisible()) {
+      return []
+    }
+
+    return (
+      layer
+        .getSource()
+        ?.getFeatures()
+        .filter((feature): feature is Feature<Geometry> => {
+          const geometry = feature.getGeometry()
+          return Boolean(geometry?.intersectsExtent(extent))
+        }) ?? []
+    )
+  })
+}
+
+function runViewportQuery() {
+  if (!map) {
+    return
+  }
+
+  const size = map.getSize()
+
+  if (!size) {
+    return
+  }
+
+  const selectedFeatures = collectFeaturesInCurrentExtent()
+  const mapExtent = map.getView().calculateExtent(size)
+  const minX = mapExtent[0] ?? 0
+  const minY = mapExtent[1] ?? 0
+  const maxX = mapExtent[2] ?? minX
+  const maxY = mapExtent[3] ?? minY
+  const toQueryCoordinate = (coordinate: number[]): Coordinate => {
+    const lonLat = toLonLat(coordinate)
+    const longitude = lonLat[0] ?? 0
+    const latitude = lonLat[1] ?? 0
+
+    return [Number(longitude.toFixed(6)), Number(latitude.toFixed(6))]
+  }
+  const queryGeometry = {
+    type: 'box' as const,
+    coordinates: [
+      toQueryCoordinate([minX, minY]),
+      toQueryCoordinate([maxX, minY]),
+      toQueryCoordinate([maxX, maxY]),
+      toQueryCoordinate([minX, maxY]),
+      toQueryCoordinate([minX, minY]),
+    ],
+  }
+
+  const uniqueResults: MapFeatureRef[] = Array.from(
+    new globalThis.Map(
+      selectedFeatures.map((feature) => {
+        const kind = feature.get('floodKind') as MapFeatureKind
+        const id = feature.get('floodId') as string
+        return [`${kind}-${id}`, { kind, id }]
+      }),
+    ).values(),
+  )
+
+  mapStore.setSelectionResults(queryGeometry, uniqueResults)
+  syncSelectionOverlay(selectedFeatures)
+}
+
+function clearViewportQuery() {
+  mapStore.clearSelectionResults()
+  syncSelectionOverlay()
+}
+
+function locateToWuhan() {
+  // 视图回到默认城市中心，同时写回 store，保证状态栏和地图动画一致。
+  const nextZoom = 11
+  mapStore.setView([...WUHAN_CENTER], nextZoom)
+  map?.getView().animate({
+    center: fromLonLat(WUHAN_CENTER),
+    zoom: nextZoom,
+    duration: 350,
+  })
+}
+
+function bindViewSync(nextMap: Map) {
+  // 用户平移/缩放地图后，将 OpenLayers View 变化同步回全局状态，供状态栏和后续联动使用。
+  const view = nextMap.getView()
+
+  view.on('change:center', () => {
+    const center = view.getCenter()
+
+    if (!center) {
+      return
+    }
+
+    const coordinate = toLonLat(center)
+    const longitude = coordinate[0] ?? mapStore.center[0]
+    const latitude = coordinate[1] ?? mapStore.center[1]
+
+    mapStore.setView([Number(longitude.toFixed(6)), Number(latitude.toFixed(6))])
+  })
+
+  view.on('change:resolution', () => {
+    mapStore.setZoom(Number((view.getZoom() ?? 0).toFixed(2)))
+  })
+}
+
+function initMap() {
+  // jsdom 单测环境缺少 ResizeObserver，真实浏览器中再初始化 OpenLayers。
+  if (!mapTarget.value || map || typeof ResizeObserver === 'undefined') {
+    return
+  }
+
+  // 高德 Web 瓦片采用 Web Mercator，可直接作为 OpenLayers 默认投影底图使用。
+  vectorBaseLayer = new TileLayer({
+    source: new XYZ({
+      url: 'https://webrd0{1-4}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&x={x}&y={y}&z={z}',
+      attributions: '© 高德地图',
+    }),
+    visible: mapStore.baseMap === 'vector',
+  })
+
+  satelliteBaseLayer = new TileLayer({
+    source: new XYZ({
+      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      attributions: 'Tiles © Esri',
+    }),
+    visible: mapStore.baseMap === 'satellite',
+  })
+
+  riskLayer = new VectorLayer({
+    source: new VectorSource(),
+    zIndex: 20,
+  })
+  drainageLayer = new VectorLayer({
+    source: new VectorSource(),
+    zIndex: 30,
+  })
+  monitoringLayer = new VectorLayer({
+    source: new VectorSource(),
+    zIndex: 40,
+  })
+  rescueLayer = new VectorLayer({
+    source: new VectorSource(),
+    zIndex: 50,
+  })
+  selectionLayer = new VectorLayer({
+    source: new VectorSource(),
+    zIndex: 90,
+  })
+
+  map = new Map({
+    target: mapTarget.value,
+    layers: [
+      vectorBaseLayer,
+      satelliteBaseLayer,
+      riskLayer,
+      drainageLayer,
+      monitoringLayer,
+      rescueLayer,
+      selectionLayer,
+    ],
+    view: new View({
+      center: fromLonLat(mapStore.center),
+      zoom: mapStore.zoom,
+      minZoom: 8,
+      maxZoom: 18,
+    }),
+    controls: [],
+  })
+
+  bindViewSync(map)
+  syncLayerVisibility()
+  syncBusinessFeatures()
+}
+
+onMounted(() => {
+  initMap()
+})
+
+onBeforeUnmount(() => {
+  map?.setTarget(undefined)
+  map = null
+})
+
+watch(
+  () => mapStore.baseMap,
+  () => syncLayerVisibility(),
+)
+
+watch(
+  () => ({ ...mapStore.layerVisibility }),
+  () => syncLayerVisibility(),
+  { deep: true },
+)
+
+watch(
+  () => [
+    floodStore.filteredMonitoringStations,
+    floodStore.filteredRiskAreas,
+    floodStore.filteredRescueTeams,
+    floodStore.filteredDrainageFacilities,
+  ],
+  () => syncBusinessFeatures(),
+  { deep: true },
+)
 </script>
 
 <template>
@@ -24,14 +593,14 @@ const baseMapOptions: Array<{ label: string; value: BaseMapType }> = [
           {{ option.label }}
         </n-radio-button>
       </n-radio-group>
-      <n-button quaternary circle size="small" title="定位至武汉中心">
+      <n-button quaternary circle size="small" title="定位至武汉中心" @click="locateToWuhan">
         <template #icon>
           <n-icon>
             <LocateOutline />
           </n-icon>
         </template>
       </n-button>
-      <n-button quaternary circle size="small" title="空间查询">
+      <n-button quaternary circle size="small" title="空间查询" @click="runViewportQuery">
         <template #icon>
           <n-icon>
             <ScanOutline />
@@ -40,17 +609,47 @@ const baseMapOptions: Array<{ label: string; value: BaseMapType }> = [
       </n-button>
     </div>
 
-    <div class="map-stage__grid">
-      <div class="map-stage__center">
-        <n-icon :size="42">
-          <MapOutline />
-        </n-icon>
-        <h2>OpenLayers 地图容器</h2>
-        <p>下一步将在此区域初始化地图、底图和业务图层。</p>
-      </div>
-      <span class="map-stage__coord">中心 {{ mapStore.center[0] }}, {{ mapStore.center[1] }}</span>
-      <span class="map-stage__zoom">Zoom {{ mapStore.zoom }}</span>
+    <div ref="mapTarget" class="map-stage__map" />
+
+    <div class="map-stage__legend">
+      <span><i class="legend-dot legend-dot--normal" />正常</span>
+      <span><i class="legend-dot legend-dot--warning" />预警</span>
+      <span><i class="legend-dot legend-dot--critical" />危急</span>
+      <span><i class="legend-line" />排水管网</span>
     </div>
+
+    <div class="map-stage__counts">
+      <div>
+        <strong>{{ layerCounts.monitoringStations }}</strong>
+        <span>站点</span>
+      </div>
+      <div>
+        <strong>{{ layerCounts.riskAreas }}</strong>
+        <span>险情</span>
+      </div>
+      <div>
+        <strong>{{ layerCounts.rescueTeams }}</strong>
+        <span>队伍</span>
+      </div>
+      <div>
+        <strong>{{ layerCounts.drainageFacilities }}</strong>
+        <span>设施</span>
+      </div>
+    </div>
+
+    <div v-if="selectionSummary.total > 0" class="map-stage__query">
+      <div>
+        <strong>空间查询</strong>
+        <span>
+          {{ selectionSummary.total }} 项 · 站点 {{ selectionSummary.monitoringStations }} / 险情
+          {{ selectionSummary.riskAreas }} / 队伍 {{ selectionSummary.rescueTeams }}
+        </span>
+      </div>
+      <button type="button" @click="clearViewportQuery">清除</button>
+    </div>
+
+    <span class="map-stage__coord">中心 {{ mapStore.center[0] }}, {{ mapStore.center[1] }}</span>
+    <span class="map-stage__zoom">Zoom {{ mapStore.zoom }}</span>
   </section>
 </template>
 
@@ -61,15 +660,7 @@ const baseMapOptions: Array<{ label: string; value: BaseMapType }> = [
   min-height: 420px;
   border: 1px solid #28323d;
   border-radius: 8px;
-  background:
-    radial-gradient(circle at 30% 30%, rgb(67 173 245 / 14%), transparent 28%),
-    linear-gradient(90deg, rgb(90 126 151 / 18%) 1px, transparent 1px),
-    linear-gradient(rgb(90 126 151 / 18%) 1px, transparent 1px), #0d141b;
-  background-size:
-    auto,
-    48px 48px,
-    48px 48px,
-    auto;
+  background: #0d141b;
 }
 
 .map-stage__toolbar {
@@ -86,34 +677,135 @@ const baseMapOptions: Array<{ label: string; value: BaseMapType }> = [
   background: rgb(16 20 24 / 88%);
 }
 
-.map-stage__grid {
-  position: relative;
-  display: grid;
-  min-height: inherit;
-  place-items: center;
-  padding: 24px;
+.map-stage__map {
+  position: absolute;
+  inset: 0;
 }
 
-.map-stage__center {
-  max-width: 320px;
+.map-stage__map :deep(.ol-viewport) {
+  background: #0d141b;
+}
+
+.map-stage__legend,
+.map-stage__counts {
+  position: absolute;
+  z-index: 1;
+  right: 14px;
+  display: grid;
+  border: 1px solid #28323d;
+  border-radius: 8px;
+  background: rgb(16 20 24 / 86%);
+  backdrop-filter: blur(8px);
+}
+
+.map-stage__legend {
+  top: 14px;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.map-stage__legend span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #d3deea;
+  font-size: 12px;
+}
+
+.legend-dot {
+  width: 10px;
+  height: 10px;
+  border: 2px solid #ffffff;
+  border-radius: 50%;
+}
+
+.legend-dot--normal {
+  background: #35c46f;
+}
+
+.legend-dot--warning {
+  background: #f5b53f;
+}
+
+.legend-dot--critical {
+  background: #f05b5b;
+}
+
+.legend-line {
+  width: 18px;
+  height: 0;
+  border-top: 3px solid #35c46f;
+}
+
+.map-stage__counts {
+  bottom: 52px;
+  grid-template-columns: repeat(4, 58px);
+  padding: 10px;
+}
+
+.map-stage__counts div {
   text-align: center;
 }
 
-.map-stage__center :deep(.n-icon) {
-  color: #43adf5;
+.map-stage__counts strong,
+.map-stage__counts span {
+  display: block;
 }
 
-.map-stage__center h2 {
-  margin: 12px 0 0;
+.map-stage__counts strong {
   color: #f5f8fb;
-  font-size: 22px;
+  font-size: 18px;
+  line-height: 1;
 }
 
-.map-stage__center p {
-  margin: 8px 0 0;
+.map-stage__counts span {
+  margin-top: 4px;
   color: #91a4b7;
+  font-size: 12px;
+}
+
+.map-stage__query {
+  position: absolute;
+  z-index: 1;
+  right: 14px;
+  bottom: 108px;
+  display: flex;
+  max-width: min(380px, calc(100% - 28px));
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 12px;
+  border: 1px solid #31536d;
+  border-radius: 8px;
+  background: rgb(16 20 24 / 88%);
+  backdrop-filter: blur(8px);
+}
+
+.map-stage__query strong,
+.map-stage__query span {
+  display: block;
+}
+
+.map-stage__query strong {
+  color: #f5f8fb;
   font-size: 13px;
-  line-height: 1.6;
+}
+
+.map-stage__query span {
+  margin-top: 3px;
+  color: #9fb1c3;
+  font-size: 12px;
+}
+
+.map-stage__query button {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid #31536d;
+  border-radius: 6px;
+  color: #9cd7ff;
+  background: #132534;
+  cursor: pointer;
 }
 
 .map-stage__coord,

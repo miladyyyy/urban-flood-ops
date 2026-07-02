@@ -45,6 +45,7 @@ export const useFloodStore = defineStore('flood', () => {
   const isLoading = ref(false)
   const errorMessage = ref<string | null>(null)
 
+  // 任一资源加载成功即认为业务数据已就绪，避免刷新时因局部空数组误判为空态。
   const hasLoaded = computed(
     () =>
       monitoringStations.value.length > 0 ||
@@ -53,6 +54,7 @@ export const useFloodStore = defineStore('flood', () => {
       drainageFacilities.value.length > 0,
   )
 
+  // 监测站筛选仅处理站点状态，图层开关交给 mapStore 控制，保持业务筛选与地图显示解耦。
   const filteredMonitoringStations = computed(() => {
     const statuses = filters.value.monitoringStationStatuses
 
@@ -73,6 +75,7 @@ export const useFloodStore = defineStore('flood', () => {
     return riskAreas.value.filter((area) => levels.includes(area.level))
   })
 
+  // 救援队伍同时支持类型和状态组合筛选，两个条件为空时分别视为不过滤。
   const filteredRescueTeams = computed(() => {
     const types = filters.value.rescueTeamTypes
     const statuses = filters.value.rescueTeamStatuses
@@ -94,6 +97,7 @@ export const useFloodStore = defineStore('flood', () => {
     ...filteredDrainageFacilities.value,
   ])
 
+  // 详情面板只保存 kind + id，真实对象每次从当前数据集中查，避免筛选或刷新后引用过期。
   const selectedEntityDetail = computed<FloodEntity | null>(() => {
     if (!selectedEntity.value) {
       return null
@@ -117,6 +121,7 @@ export const useFloodStore = defineStore('flood', () => {
   }))
 
   function applyData(data: FloodMockData) {
+    // service 已经返回深拷贝，这里直接整体替换，便于 Pinia 触发派生列表更新。
     monitoringStations.value = data.monitoringStations
     riskAreas.value = data.riskAreas
     rescueTeams.value = data.rescueTeams
@@ -124,6 +129,7 @@ export const useFloodStore = defineStore('flood', () => {
   }
 
   async function loadFloodData(options?: MockRequestOptions) {
+    // 对外保持一个完整加载动作，让页面只关心 loading/error，而不用拼装多个资源请求。
     isLoading.value = true
     errorMessage.value = null
 
@@ -158,6 +164,7 @@ export const useFloodStore = defineStore('flood', () => {
   }
 
   function findEntity(kind: FloodResourceKind, id: string): FloodEntity | null {
+    // 后续地图点击、列表点击、详情展示都走同一查询入口，保证对象定位规则一致。
     const collections: Record<FloodResourceKind, FloodEntity[]> = {
       'monitoring-station': monitoringStations.value,
       'risk-area': riskAreas.value,

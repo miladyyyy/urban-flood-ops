@@ -312,6 +312,7 @@ function pick<T>(items: readonly T[], index: number): T {
 }
 
 function offsetCoordinate(index: number): Coordinate {
+  // 让站点和设施围绕武汉中心呈环状扩散，保证 mock 数据既集中在城市范围内又不会重叠成一团。
   const ring = Math.floor(index / 8) + 1
   const angle = (index * 47 * Math.PI) / 180
   const longitude = WUHAN_CENTER[0] + Math.cos(angle) * 0.028 * ring
@@ -321,6 +322,7 @@ function offsetCoordinate(index: number): Coordinate {
 }
 
 function squarePolygon(center: Coordinate, radius: number): Coordinate[] {
+  // 用略不规则的闭合四边形模拟积水影响面，满足 OpenLayers Polygon 首尾闭合要求。
   const [longitude, latitude] = center
 
   return [
@@ -333,6 +335,7 @@ function squarePolygon(center: Coordinate, radius: number): Coordinate[] {
 }
 
 function makeTrend(index: number, type: MonitoringStationType) {
+  // 趋势值叠加波动和上涨量，用来模拟汛期雨量/水位逐小时变化。
   return Array.from({ length: 8 }, (_, trendIndex) => {
     const baseline = type === 'rainfall' ? 12 : 25.2
     const wave = Math.sin((index + trendIndex) * 0.8) * (type === 'rainfall' ? 8 : 0.35)
@@ -346,6 +349,7 @@ function makeTrend(index: number, type: MonitoringStationType) {
 }
 
 function stationStatus(latestValue: number, warningValue: number): MonitoringStationStatus {
+  // 以警戒值比例划分状态，便于后续地图样式和筛选面板共用同一状态语义。
   if (latestValue >= warningValue * 1.15) {
     return 'critical'
   }

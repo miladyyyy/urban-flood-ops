@@ -54,6 +54,7 @@ export interface RiskArea {
   reportedAt: string
   source: 'field-report' | 'sensor'
   disposalStatus: DisposalStatus
+  createdByUser?: boolean
 }
 
 export interface RescueTeam {

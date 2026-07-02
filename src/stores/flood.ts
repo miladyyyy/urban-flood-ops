@@ -155,6 +155,26 @@ export const useFloodStore = defineStore('flood', () => {
     filters.value = emptyFilters()
   }
 
+  function addRiskArea(area: RiskArea) {
+    riskAreas.value = [area, ...riskAreas.value]
+  }
+
+  function removeUserRiskArea(id: string) {
+    const target = riskAreas.value.find((area) => area.id === id)
+
+    if (!target?.createdByUser) {
+      return false
+    }
+
+    riskAreas.value = riskAreas.value.filter((area) => area.id !== id)
+
+    if (selectedEntity.value?.kind === 'risk-area' && selectedEntity.value.id === id) {
+      clearSelectedEntity()
+    }
+
+    return true
+  }
+
   function selectEntity(kind: FloodResourceKind, id: string) {
     selectedEntity.value = { kind, id }
   }
@@ -196,6 +216,8 @@ export const useFloodStore = defineStore('flood', () => {
     loadFloodData,
     setFilters,
     resetFilters,
+    addRiskArea,
+    removeUserRiskArea,
     selectEntity,
     clearSelectedEntity,
     findEntity,

@@ -56,4 +56,38 @@ describe('useFloodStore', () => {
     expect(store.filters.riskLevels).toEqual([])
     expect(store.selectedEntityDetail).toBeNull()
   })
+
+  it('adds and removes user reported risk areas only', () => {
+    const store = useFloodStore()
+    store.applyData(floodMockData)
+    const originalTotal = store.riskAreas.length
+
+    store.addRiskArea({
+      id: 'user-risk-test',
+      kind: 'risk-area',
+      name: '人工上报测试积水区',
+      district: '现场上报',
+      level: 'moderate',
+      coordinates: [
+        [114.3, 30.58],
+        [114.31, 30.58],
+        [114.31, 30.59],
+        [114.3, 30.58],
+      ],
+      affectedArea: 0.6,
+      affectedPopulation: 510,
+      reportedAt: '2026-07-02 16:20',
+      source: 'field-report',
+      disposalStatus: 'reported',
+      createdByUser: true,
+    })
+    store.selectEntity('risk-area', 'user-risk-test')
+
+    expect(store.riskAreas).toHaveLength(originalTotal + 1)
+    expect(store.selectedEntityDetail?.name).toBe('人工上报测试积水区')
+    expect(store.removeUserRiskArea('risk-001')).toBe(false)
+    expect(store.removeUserRiskArea('user-risk-test')).toBe(true)
+    expect(store.riskAreas).toHaveLength(originalTotal)
+    expect(store.selectedEntityDetail).toBeNull()
+  })
 })

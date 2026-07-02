@@ -11,12 +11,20 @@ import Polygon from 'ol/geom/Polygon'
 import HeatmapLayer from 'ol/layer/Heatmap'
 import TileLayer from 'ol/layer/Tile'
 import VectorLayer from 'ol/layer/Vector'
+import Draw from 'ol/interaction/Draw'
 import { fromLonLat, toLonLat } from 'ol/proj'
 import VectorSource from 'ol/source/Vector'
 import XYZ from 'ol/source/XYZ'
 import { Circle, Fill, Icon, Stroke, Style, Text } from 'ol/style'
 import { NButton, NIcon, NRadioButton, NRadioGroup } from 'naive-ui'
-import { LocateOutline, PauseOutline, PlayOutline, RefreshOutline, ScanOutline } from '@vicons/ionicons5'
+import {
+  CreateOutline,
+  LocateOutline,
+  PauseOutline,
+  PlayOutline,
+  RefreshOutline,
+  ScanOutline,
+} from '@vicons/ionicons5'
 
 import { WUHAN_CENTER } from '@/data/mockFloodData'
 import { useFloodStore } from '@/stores/flood'
@@ -54,11 +62,13 @@ let rainfallHeatmapLayer: HeatmapLayer | null = null
 let selectionLayer: VectorLayer<VectorSource> | null = null
 let interactionLayer: VectorLayer<VectorSource> | null = null
 let trajectoryLayer: VectorLayer<VectorSource> | null = null
+let drawInteraction: Draw | null = null
 let trajectoryFrameId: number | null = null
 let lastTrajectoryFrameTime = 0
 
 const trajectoryProgress = ref(0)
 const isTrajectoryPlaying = ref(false)
+const isDrawingRiskArea = ref(false)
 const activeTrajectoryTeamId = ref<string | null>(null)
 const activeTrajectoryTargetId = ref<string | null>(null)
 const trajectoryDuration = 6200
@@ -650,6 +660,128 @@ function clearViewportQuery() {
   syncSelectionOverlay()
 }
 
+function formatReportTime() {
+  const now = new Date()
+  const date = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0'),
+  ].join('-')
+  const time = [
+    String(now.getHours()).padStart(2, '0'),
+    String(now.getMinutes()).padStart(2, '0'),
+  ].join(':')
+
+  return `${date} ${time}`
+}
+
+function normalizeDrawnCoordinates(geometry: Polygon): Coordinate[] {
+  const ring = geometry.getCoordinates()[0] ?? []
+  const coordinates = ring.map((coordinate) => {
+    const lonLat = toLonLat(coordinate)
+    const longitude = lonLat[0] ?? WUHAN_CENTER[0]
+    const latitude = lonLat[1] ?? WUHAN_CENTER[1]
+
+    return [Number(longitude.toFixed(6)), Number(latitude.toFixed(6))] as Coordinate
+  })
+  const first = coordinates[0]
+  const last = coordinates[coordinates.length - 1]
+
+  if (first && last && (first[0] !== last[0] || first[1] !== last[1])) {
+    coordinates.push([...first])
+  }
+
+  return coordinates
+}
+
+function createUserRiskArea(coordinates: Coordinate[]): RiskArea {
+  const nextIndex =
+    floodStore.riskAreas.filter((area) => area.createdByUser || area.id.startsWith('user-risk-'))
+      .length + 1
+  const affectedArea = Math.max(0.2, Number((coordinates.length * 0.12).toFixed(1)))
+
+  return {
+    id: `user-risk-${Date.now()}`,
+    kind: 'risk-area',
+    name: `人工上报积水区-${nextIndex}`,
+    district: '现场上报',
+    level: 'moderate',
+    coordinates,
+    affectedArea,
+    affectedPopulation: Math.round(affectedArea * 850),
+    reportedAt: formatReportTime(),
+    source: 'field-report',
+    disposalStatus: 'reported',
+    createdByUser: true,
+  }
+}
+
+function selectRiskArea(area: RiskArea) {
+  const featureRef = { kind: area.kind, id: area.id }
+
+  floodStore.selectEntity(featureRef.kind, featureRef.id)
+  mapStore.setSelectedFeature(featureRef)
+}
+
+function stopDrawingRiskArea() {
+  isDrawingRiskArea.value = false
+
+  if (drawInteraction && map) {
+    map.removeInteraction(drawInteraction)
+  }
+
+  drawInteraction = null
+}
+
+function startDrawingRiskArea() {
+  if (!map || !riskLayer) {
+    return
+  }
+
+  stopDrawingRiskArea()
+  isDrawingRiskArea.value = true
+  drawInteraction = new Draw({
+    source: riskLayer.getSource() ?? undefined,
+    type: 'Polygon',
+  })
+
+  drawInteraction.on('drawend', (event) => {
+    const geometry = event.feature.getGeometry()
+
+    if (!(geometry instanceof Polygon)) {
+      stopDrawingRiskArea()
+      return
+    }
+
+    const coordinates = normalizeDrawnCoordinates(geometry)
+
+    if (coordinates.length < 4) {
+      stopDrawingRiskArea()
+      return
+    }
+
+    const area = createUserRiskArea(coordinates)
+    floodStore.addRiskArea(area)
+    selectRiskArea(area)
+    window.setTimeout(() => {
+      syncBusinessFeatures()
+      focusSelectedFeature()
+    })
+    stopDrawingRiskArea()
+  })
+
+  map.addInteraction(drawInteraction)
+}
+
+function toggleDrawingRiskArea() {
+  if (isDrawingRiskArea.value) {
+    stopDrawingRiskArea()
+    return
+  }
+
+  startDrawingRiskArea()
+}
+
 function getRiskAreaCenter(area: RiskArea): Coordinate {
   const coordinates = area.coordinates.slice(0, -1)
   const source = coordinates.length > 0 ? coordinates : area.coordinates
@@ -898,6 +1030,10 @@ function bindFeatureInteractions(nextMap: Map) {
   })
 
   nextMap.on('click', (event) => {
+    if (isDrawingRiskArea.value) {
+      return
+    }
+
     const feature = nextMap.forEachFeatureAtPixel(event.pixel, (candidate) => {
       const typedFeature = candidate as Feature<Geometry>
       return readFeatureRef(typedFeature) ? typedFeature : null
@@ -1020,6 +1156,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   pauseTrajectory()
+  stopDrawingRiskArea()
   map?.setTarget(undefined)
   map = null
 })
@@ -1098,6 +1235,20 @@ watch(
         quaternary
         circle
         size="small"
+        :type="isDrawingRiskArea ? 'primary' : 'default'"
+        :title="isDrawingRiskArea ? '退出绘制积水区' : '绘制积水区'"
+        @click="toggleDrawingRiskArea"
+      >
+        <template #icon>
+          <n-icon>
+            <CreateOutline />
+          </n-icon>
+        </template>
+      </n-button>
+      <n-button
+        quaternary
+        circle
+        size="small"
         :title="isTrajectoryPlaying ? '暂停轨迹回放' : '播放救援轨迹'"
         @click="isTrajectoryPlaying ? pauseTrajectory() : playTrajectory()"
       >
@@ -1118,6 +1269,11 @@ watch(
     </div>
 
     <div ref="mapTarget" class="map-stage__map" />
+
+    <div v-if="isDrawingRiskArea" class="map-stage__draw-hint">
+      <strong>绘制积水区</strong>
+      <span>单击添加边界点，双击完成上报</span>
+    </div>
 
     <div class="map-stage__legend">
       <span><i class="legend-dot legend-dot--normal" />正常</span>
@@ -1203,6 +1359,35 @@ watch(
 
 .map-stage__map :deep(.ol-viewport) {
   background: #0d141b;
+}
+
+.map-stage__draw-hint {
+  position: absolute;
+  z-index: 1;
+  top: 72px;
+  left: 14px;
+  max-width: min(300px, calc(100% - 28px));
+  padding: 10px 12px;
+  border: 1px solid #1f9cf0;
+  border-radius: 8px;
+  background: rgb(16 32 45 / 90%);
+  backdrop-filter: blur(8px);
+}
+
+.map-stage__draw-hint strong,
+.map-stage__draw-hint span {
+  display: block;
+}
+
+.map-stage__draw-hint strong {
+  color: #f5f8fb;
+  font-size: 13px;
+}
+
+.map-stage__draw-hint span {
+  margin-top: 3px;
+  color: #9cd7ff;
+  font-size: 12px;
 }
 
 .map-stage__legend,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, toRef, watch } from 'vue'
+import { computed, nextTick, ref, toRef, watch } from 'vue'
 import { useFullscreen } from '@vueuse/core'
 import Map from 'ol/Map'
 import VectorLayer from 'ol/layer/Vector'
@@ -11,7 +11,6 @@ import {
   LocateOutline,
   PauseOutline,
   PlayOutline,
-  RefreshOutline,
   TrashOutline,
 } from '@vicons/ionicons5'
 import { SelectObject20Filled } from '@vicons/fluent'
@@ -20,11 +19,13 @@ import RiskAreaDrawEditor from '@/components/map/RiskAreaDrawEditor.vue'
 import { useMapStore, type BaseMapType, type SelectionMode } from '@/stores/map'
 import type { RiskArea } from '@/types/flood'
 
+type TrajectoryPlaybackStatus = 'idle' | 'ready' | 'playing' | 'paused' | 'finished' | 'unavailable'
+
 const props = defineProps<{
   map: Map | null
   draftLayer: VectorLayer<VectorSource> | null
   fullscreenTarget: HTMLElement | null
-  isTrajectoryPlaying: boolean
+  trajectoryStatus: TrajectoryPlaybackStatus
   isRiskAreaEditing: boolean
   selectedUserRiskArea: RiskArea | null
 }>()
@@ -37,7 +38,6 @@ const emit = defineEmits<{
   riskAreaActiveChange: [active: boolean]
   riskAreaSubmitted: [areas: RiskArea[]]
   toggleTrajectory: []
-  resetTrajectory: []
   deleteSelectedUserRiskArea: []
 }>()
 
@@ -56,6 +56,28 @@ const baseMapOptions: Array<{ label: string; value: BaseMapType }> = [
   { label: '矢量', value: 'vector' },
   { label: '影像', value: 'satellite' },
 ]
+
+const isTrajectoryPlaying = computed(() => props.trajectoryStatus === 'playing')
+const isTrajectoryUnavailable = computed(() => props.trajectoryStatus === 'unavailable')
+const trajectoryActionLabel = computed(() => {
+  if (props.trajectoryStatus === 'unavailable') {
+    return '暂无可回放救援任务'
+  }
+
+  if (props.trajectoryStatus === 'playing') {
+    return '暂停轨迹回放'
+  }
+
+  if (props.trajectoryStatus === 'paused') {
+    return '继续轨迹回放'
+  }
+
+  if (props.trajectoryStatus === 'finished') {
+    return '重新播放救援轨迹'
+  }
+
+  return '播放救援轨迹'
+})
 
 function stopRiskAreaEditing(keepRiskLayerVisible = false, clearDraft = true) {
   riskAreaDrawEditor.value?.stopEditing(keepRiskLayerVisible, clearDraft)
@@ -157,29 +179,23 @@ defineExpose({
 
     <n-tooltip trigger="hover">
       <template #trigger>
-        <n-button quaternary circle size="small" @click="emit('toggleTrajectory')">
+        <n-button
+          quaternary
+          circle
+          size="small"
+          :disabled="isTrajectoryUnavailable"
+          :type="isTrajectoryPlaying ? 'primary' : 'default'"
+          @click="emit('toggleTrajectory')"
+        >
           <template #icon>
             <n-icon>
-              <PauseOutline v-if="props.isTrajectoryPlaying" />
+              <PauseOutline v-if="isTrajectoryPlaying" />
               <PlayOutline v-else />
             </n-icon>
           </template>
         </n-button>
       </template>
-      {{ props.isTrajectoryPlaying ? '暂停轨迹回放' : '播放救援轨迹' }}
-    </n-tooltip>
-
-    <n-tooltip trigger="hover">
-      <template #trigger>
-        <n-button quaternary circle size="small" @click="emit('resetTrajectory')">
-          <template #icon>
-            <n-icon>
-              <RefreshOutline />
-            </n-icon>
-          </template>
-        </n-button>
-      </template>
-      重置轨迹
+      {{ trajectoryActionLabel }}
     </n-tooltip>
 
     <n-tooltip v-if="props.selectedUserRiskArea && !props.isRiskAreaEditing" trigger="hover">

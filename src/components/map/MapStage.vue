@@ -307,6 +307,7 @@ function findRenderedFeature(refValue: MapFeatureRef | null): Feature<Geometry> 
     return null
   }
 
+  // 选择态只存业务 id，真正高亮时再到当前已渲染图层中找 feature，避免筛选后引用旧对象。
   for (const layer of getBusinessLayers()) {
     const feature =
       layer
@@ -333,6 +334,7 @@ function addInteractionClone(feature: Feature<Geometry>, mode: 'hover' | 'select
 
   const clone = new Feature({ geometry })
   clone.setStyle(createInteractionStyle(geometry, mode))
+  // 高亮使用独立覆盖层，不直接改业务 feature 样式，避免破坏状态色和图例语义。
   interactionLayer?.getSource()?.addFeature(clone)
 }
 
@@ -514,6 +516,7 @@ function syncSelectionOverlay(selectedFeatures: Feature<Geometry>[] = []) {
   const geometry = mapStore.selectionGeometry
 
   if (geometry) {
+    // store 中保存经纬度坐标，回显到 OpenLayers 前必须转回 Web Mercator。
     const areaFeature = new Feature({
       geometry: new Polygon([geometry.coordinates.map((coordinate) => fromLonLat(coordinate))]),
     })
@@ -542,6 +545,7 @@ function readSelectionGeometry(geometry: Geometry, mode: SelectionMode) {
     return null
   }
 
+  // OpenLayers Draw 输出投影坐标；业务结果统一持久化为闭合经纬度面。
   return {
     type: mode,
     coordinates: normalizeDrawnCoordinates(geometry),
@@ -575,6 +579,7 @@ function collectFeaturesInGeometry(selectionGeometry: Geometry) {
       return []
     }
 
+    // 只统计当前可见图层，确保“空间选择看到什么就查什么”。
     return (
       layer
         .getSource()
@@ -595,6 +600,7 @@ function finishSpatialSelection(geometry: Geometry) {
   }
 
   const selectedFeatures = collectFeaturesInGeometry(geometry)
+  // 一个业务对象可能由多个 feature 表达，结果面板只展示唯一业务实体。
   const results = dedupeSelectionResults(
     selectedFeatures
       .map((feature) => createSelectionResult(feature))
@@ -608,6 +614,7 @@ function finishSpatialSelection(geometry: Geometry) {
 
 function applySpatialSelectionLayerFocus() {
   if (!spatialSelectionLayerSnapshot) {
+    // 进入专项交互前先拍快照，退出时恢复用户原本的图层配置。
     spatialSelectionLayerSnapshot = { ...mapStore.layerVisibility }
   }
 
@@ -634,6 +641,7 @@ function stopSpatialSelection(clearDraft = true, restoreLayers = false) {
   mapStore.stopSelecting()
 
   if (selectionDrawInteraction && map) {
+    // Draw interaction 必须显式移除，否则后续普通点击仍会继续绘制。
     map.removeInteraction(selectionDrawInteraction)
   }
 
@@ -654,6 +662,7 @@ function startSpatialSelection(mode = mapStore.selectionMode) {
     return
   }
 
+  // 空间选择与轨迹播放、积水区编辑都占用地图主交互，启动前先停掉其他模式。
   trajectoryPlayback.value?.pausePlayback()
   mapToolbar.value?.stopRiskAreaEditing(false, true)
   stopSpatialSelection(true, false)
@@ -664,6 +673,7 @@ function startSpatialSelection(mode = mapStore.selectionMode) {
   selectionLayer.getSource()?.clear()
   selectionDrawInteraction = new Draw({
     source: selectionLayer.getSource() ?? undefined,
+    // OpenLayers 没有矩形 Draw 类型，矩形通过 Circle + createBox 转换得到。
     type: mode === 'box' ? 'Circle' : 'Polygon',
     geometryFunction: mode === 'box' ? createBox() : undefined,
   })
@@ -676,6 +686,7 @@ function startSpatialSelection(mode = mapStore.selectionMode) {
       return
     }
 
+    // 等 Draw 把新 feature 写入 source 后再读取结果，避免立即清理导致状态错位。
     window.setTimeout(() => finishSpatialSelection(geometry))
   })
 
@@ -695,6 +706,7 @@ function setSpatialSelectionMode(mode: SelectionMode) {
   mapStore.setSelectionMode(mode)
 
   if (mapStore.isSelecting) {
+    // 切换形状时重建 Draw interaction，保证下一笔使用新的绘制规则。
     startSpatialSelection(mode)
   }
 }
@@ -731,6 +743,7 @@ function normalizeDrawnCoordinates(geometry: Polygon): Coordinate[] {
   const last = coordinates[coordinates.length - 1]
 
   if (first && last && (first[0] !== last[0] || first[1] !== last[1])) {
+    // 面数据闭合后，后续面积估算、回显和空间计算都能走同一套处理。
     coordinates.push([...first])
   }
 
@@ -745,6 +758,7 @@ function selectRiskArea(area: RiskArea) {
 }
 
 function prepareRiskAreaDrawEditing() {
+  // 绘制积水区前清空选择态和 hover 态，避免草稿选择与业务对象选择互相抢高亮。
   trajectoryPlayback.value?.pausePlayback()
   stopSpatialSelection(true, true)
   mapStore.clearSelectionResults()
@@ -786,6 +800,7 @@ function deleteSelectedUserRiskArea() {
     return
   }
 
+  // 删除用户上报的业务区后，同步清理空间选择结果和地图覆盖层中的旧引用。
   mapStore.removeSelectionResult(featureRef)
   mapStore.setSelectedFeature(null)
   mapStore.setHoveredFeature(null)
@@ -878,6 +893,7 @@ function bindFeatureInteractions(nextMap: Map) {
       return
     }
 
+    // 只让带业务标识的 feature 参与 hover，选择框、草稿层和轨迹层不触发详情联动。
     const feature = nextMap.forEachFeatureAtPixel(event.pixel, (candidate) => {
       const typedFeature = candidate as Feature<Geometry>
       return readFeatureRef(typedFeature) ? typedFeature : null
@@ -891,6 +907,7 @@ function bindFeatureInteractions(nextMap: Map) {
 
   nextMap.on('click', (event) => {
     if (isRiskAreaEditing.value) {
+      // 编辑模式下点击地图优先交给草稿图形选择，不触发业务详情切换。
       mapToolbar.value?.handleMapClick(event)
       return
     }
@@ -944,6 +961,7 @@ function initMap() {
     visible: mapStore.baseMap === 'satellite',
   })
 
+  // zIndex 从底图到交互覆盖层递增，保证草稿、选择框和 hover 高亮始终在业务图层之上。
   riskLayer = new VectorLayer({
     source: new VectorSource(),
     declutter: 'business-labels',
@@ -1048,6 +1066,7 @@ watch(
     floodStore.filteredRescueTeams,
     floodStore.filteredDrainageFacilities,
   ],
+  // 筛选面板改变的是派生列表，地图层需要跟随重建，避免隐藏对象仍留在 OpenLayers source 中。
   () => syncBusinessFeatures(),
   { deep: true },
 )

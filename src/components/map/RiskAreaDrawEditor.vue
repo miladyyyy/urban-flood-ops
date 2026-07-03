@@ -111,6 +111,7 @@ function setDrawNavigationEnabled(enabled: boolean) {
 
 function applyLayerFocus() {
   if (!drawingLayerSnapshot) {
+    // 编辑时只保留风险区和草稿层，减少误点其他业务图层的可能。
     drawingLayerSnapshot = { ...mapStore.layerVisibility }
   }
 
@@ -129,6 +130,7 @@ function restoreLayerVisibility(keepRiskLayerVisible = false) {
     return
   }
 
+  // 上报成功后通常需要看到新积水区，因此可强制保留风险区图层可见。
   mapStore.setLayerVisibility({
     ...drawingLayerSnapshot,
     riskAreas: keepRiskLayerVisible ? true : drawingLayerSnapshot.riskAreas,
@@ -149,6 +151,7 @@ function normalizeDrawnCoordinates(geometry: Polygon): Coordinate[] {
   const last = coordinates[coordinates.length - 1]
 
   if (first && last && (first[0] !== last[0] || first[1] !== last[1])) {
+    // 后端和回显逻辑按闭合面处理，手动补齐首尾点可以兼容不同绘制方式。
     coordinates.push([...first])
   }
 
@@ -169,6 +172,7 @@ function estimateImpact(coordinates: Coordinate[]) {
   const minLatitude = Math.min(...latitudes)
   const maxLatitude = Math.max(...latitudes)
   const centerLatitude = (minLatitude + maxLatitude) / 2
+  // 经度实际距离随纬度变化，按中心纬度修正后比直接按 111km 估算更接近武汉场景。
   const widthKm =
     Math.abs(maxLongitude - minLongitude) * 111 * Math.cos((centerLatitude * Math.PI) / 180)
   const heightKm = Math.abs(maxLatitude - minLatitude) * 111
@@ -228,6 +232,7 @@ function updateDraftCount() {
 }
 
 function refreshDraftStyles() {
+  // 草稿图形的选中态只体现在样式上，业务数据在点击“确定上报”后才正式写入 store。
   props.draftLayer
     ?.getSource()
     ?.getFeatures()
@@ -245,6 +250,7 @@ function findDraftFeatureAtPixel(pixel: number[]) {
     return null
   }
 
+  // 只在草稿图层内命中，避免编辑模式下点到正式积水区导致误删。
   return (
     props.map.forEachFeatureAtPixel(pixel, (feature) => feature as Feature<Geometry>, {
       layerFilter: (layer) => layer === props.draftLayer,
@@ -304,6 +310,7 @@ function createDrawInteraction() {
     type: selectedDrawShape.value === 'box' ? 'Circle' : 'Polygon',
     freehand: selectedDrawShape.value === 'freehand',
     geometryFunction: selectedDrawShape.value === 'box' ? createBox() : undefined,
+    // 点到已有草稿时用于选择，不再触发新一笔绘制。
     condition: (event) => !findDraftFeatureAtPixel(event.pixel),
   })
 
@@ -322,10 +329,12 @@ function createDrawInteraction() {
     }
 
     const draftId = `draft-risk-${Date.now()}`
+    // 草稿 feature 暂存 id 和等级，允许同一编辑会话内连续绘制多个不同严重程度区域。
     event.feature.set('draftRiskId', draftId)
     event.feature.set('draftRiskLevel', selectedRiskLevel.value)
     event.feature.setStyle(createDraftRiskStyle(selectedRiskLevel.value, true))
     selectedDraftId.value = draftId
+    // 等 Draw 完成 source 写入后再统计数量并刷新选中样式。
     window.setTimeout(() => {
       updateDraftCount()
       refreshDraftStyles()
@@ -340,6 +349,7 @@ function startEditing() {
     return
   }
 
+  // beforeStart 由 MapStage 统一关闭空间选择、轨迹播放等互斥地图交互。
   emit('beforeStart')
   applyLayerFocus()
   clearDrafts()
@@ -357,6 +367,7 @@ function stopEditing(keepRiskLayerVisible = false, clearDraft = true) {
   restoreLayerVisibility(keepRiskLayerVisible)
 
   if (clearDraft) {
+    // 取消或提交后清空草稿层，避免下次进入编辑模式看到旧图形。
     clearDrafts()
   }
 }
@@ -389,6 +400,7 @@ function submitDrafts() {
       }
 
       const coordinates = normalizeDrawnCoordinates(geometry)
+      // 至少需要三点加闭合点才是有效面。
       return coordinates.length >= 4 ? createUserRiskArea(coordinates, level, index) : null
     })
     .filter((area): area is RiskArea => Boolean(area))
@@ -402,6 +414,7 @@ function handleMapClick(event: { pixel: number[] }) {
     return
   }
 
+  // 普通点击用于选择草稿图形，删除按钮只删除当前选中的草稿。
   selectDraftFeature(findDraftFeatureAtPixel(event.pixel))
 }
 
@@ -409,6 +422,7 @@ watch(
   () => selectedDrawShape.value,
   () => {
     if (isEditing.value) {
+      // 绘制形状变更后，旧 Draw interaction 不会自动更新配置，需要重建。
       createDrawInteraction()
     }
   },

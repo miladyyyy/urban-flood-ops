@@ -110,6 +110,7 @@ const trajectoryStatusText = computed(() => {
 
 function applyLayerFocus() {
   if (!layerVisibilitySnapshot) {
+    // 轨迹回放是专项视图，先保存用户图层配置，结束或关闭时完整恢复。
     layerVisibilitySnapshot = { ...mapStore.layerVisibility }
   }
 
@@ -200,6 +201,7 @@ function getRiskAreaCenter(area: RiskArea): Coordinate {
 }
 
 function findTrajectoryTeam() {
+  // 优先回放用户当前选中的救援队；未选中时取第一支存在目标险情的队伍。
   const selectedTeam =
     floodStore.selectedEntity?.kind === 'rescue-team'
       ? (floodStore.selectedEntityDetail as RescueTeam | null)
@@ -222,6 +224,7 @@ function resolveTrajectoryTask() {
 }
 
 function hasSelectedTrajectoryTaskChanged() {
+  // 播放过程中用户切换到另一支救援队时，下次播放应切换到新任务。
   return (
     floodStore.selectedEntity?.kind === 'rescue-team' &&
     floodStore.selectedEntity.id !== activeTrajectoryTeamId.value &&
@@ -238,6 +241,7 @@ function createTrajectoryCoordinates(team: RescueTeam, target: RiskArea): Coordi
 
   return Array.from({ length: 12 }, (_, index) => {
     const rate = index / 11
+    // 给直线插值增加轻微弯曲，让回放路径更像道路行进而不是机械连线。
     const bend = Math.sin(Math.PI * rate) * 0.01
     const longitude = startLongitude + deltaLongitude * rate - deltaLatitude * bend
     const latitude = startLatitude + deltaLatitude * rate + deltaLongitude * bend
@@ -252,6 +256,7 @@ function getTrajectoryPointAtProgress(coordinates: Coordinate[], progress: numbe
   }
 
   const normalizedProgress = Math.min(Math.max(progress, 0), 1)
+  // 将 0-1 的播放进度映射到分段折线，并在当前线段内做线性插值。
   const segmentCount = coordinates.length - 1
   const rawIndex = normalizedProgress * segmentCount
   const segmentIndex = Math.min(Math.floor(rawIndex), segmentCount - 1)
@@ -284,6 +289,7 @@ function syncTrajectoryLayer() {
   const currentCoordinate = getTrajectoryPointAtProgress(routeCoordinates, trajectoryProgress.value)
   const visiblePointCount = Math.max(1, Math.floor(trajectoryProgress.value * (routeCoordinates.length - 1)))
   const progressCoordinates = routeCoordinates.slice(0, visiblePointCount + 1)
+  // 进度线额外追加当前插值点，避免车辆位于两个采样点之间时蓝线断在后方。
   progressCoordinates.push(currentCoordinate)
 
   const routeFeature = new Feature({
@@ -324,6 +330,7 @@ function prepareTrajectoryTask() {
   isPanelVisible.value = true
   applyLayerFocus()
 
+  // 准备阶段只建立任务和图层，不自动播放，方便重置后停在起点等待用户确认。
   if (trajectoryStatus.value === 'idle' || trajectoryStatus.value === 'unavailable') {
     trajectoryStatus.value = 'ready'
   }
@@ -335,6 +342,7 @@ function prepareTrajectoryTask() {
 function clearPlayback(nextStatus: TrajectoryPlaybackStatus = 'idle') {
   stopTrajectoryFrame()
   trajectoryLayer?.getSource()?.clear()
+  // 清空轨迹时恢复被专项回放隐藏的图层。
   restoreLayerVisibility()
   trajectoryProgress.value = 0
   activeTrajectoryTeamId.value = null
@@ -355,6 +363,7 @@ function stepTrajectory(timestamp: number) {
   }
 
   if (!lastTrajectoryFrameTime) {
+    // 第一帧只记录时间基准，避免从 0 到首帧间隔造成进度突跳。
     lastTrajectoryFrameTime = timestamp
   }
 
@@ -390,6 +399,7 @@ function playPlayback() {
     trajectoryStatus.value === 'unavailable' ||
     trajectoryStatus.value === 'finished'
   ) {
+    // idle、完成、任务切换或目标丢失时重新解析当前可播放任务。
     if (!prepareTrajectoryTask()) {
       return
     }
@@ -419,6 +429,7 @@ function pausePlayback(nextStatus: TrajectoryPlaybackStatus = 'paused') {
     return
   }
 
+  // 暂停不恢复图层焦点，方便用户继续查看当前回放上下文。
   trajectoryStatus.value = nextStatus
 }
 
@@ -463,6 +474,7 @@ function createTrajectoryLayer(nextMap: Map) {
     return
   }
 
+  // 轨迹层位于业务层之上、选择和 hover 覆盖层之下，避免遮挡空间选择结果。
   trajectoryLayer = new VectorLayer({
     source: new VectorSource(),
     zIndex: 80,
@@ -483,6 +495,7 @@ function disposeTrajectoryLayer(currentMap?: Map | null) {
 watch(
   () => props.map,
   (nextMap, previousMap) => {
+    // 全屏、热更新或组件重建时可能替换 map 实例，图层要跟随迁移。
     disposeTrajectoryLayer(previousMap)
 
     if (nextMap) {
@@ -503,6 +516,7 @@ watch(
 watch(
   () => [floodStore.rescueTeams, floodStore.riskAreas],
   () => {
+    // 业务数据变动后校验当前任务仍然有效，比如目标险情被删除或队伍改派。
     if (!activeTrajectoryTeamId.value && !activeTrajectoryTargetId.value) {
       if (trajectoryStatus.value === 'unavailable' && hasAvailableTrajectoryTask.value) {
         trajectoryStatus.value = 'idle'

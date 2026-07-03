@@ -24,9 +24,11 @@ export function isFeatureInsideSelection(feature: Feature<Geometry>, selectionGe
   }
 
   if (geometry instanceof Point) {
+    // 点位没有面积，直接用点的 extent 与选择面相交判断即可。
     return selectionGeometry.intersectsExtent(geometry.getExtent())
   }
 
+  // OpenLayers 对复杂面/线做精确包含成本较高，这里先用 extent 快速排除明显不相交对象。
   const extentMatched =
     selectionGeometry.intersectsExtent(geometry.getExtent()) ||
     geometry.intersectsExtent(selectionGeometry.getExtent())
@@ -39,10 +41,12 @@ export function isFeatureInsideSelection(feature: Feature<Geometry>, selectionGe
   const centerX = center[0] ?? 0
   const centerY = center[1] ?? 0
 
+  // 面和线使用几何中心做二次判断，避免只有外接矩形相交就被误选。
   return selectionGeometry.intersectsExtent([centerX, centerY, centerX, centerY])
 }
 
 export function dedupeSelectionResults(results: SelectionResult[]) {
+  // 空间查询可能命中同一业务对象的多个 feature，用 kind + id 合并成列表项。
   return Array.from(
     new Map(results.map((result) => [`${result.kind}-${result.id}`, result])).values(),
   )

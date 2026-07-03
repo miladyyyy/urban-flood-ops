@@ -2,8 +2,13 @@ import { fileURLToPath } from 'node:url'
 import { mergeConfig, defineConfig, configDefaults } from 'vitest/config'
 import viteConfig from './vite.config'
 
+const appConfig = viteConfig({
+  command: 'serve',
+  mode: 'test',
+})
+
 export default mergeConfig(
-  viteConfig,
+  appConfig,
   defineConfig({
     test: {
       environment: 'jsdom',

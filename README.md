@@ -127,6 +127,26 @@ npm run build
 npm run preview
 ```
 
+## Docker 部署
+
+构建并启动容器：
+
+```sh
+docker compose up --build -d
+```
+
+访问地址：
+
+```text
+http://localhost:8080
+```
+
+停止服务：
+
+```sh
+docker compose down
+```
+
 ## 质量检查
 
 类型检查：

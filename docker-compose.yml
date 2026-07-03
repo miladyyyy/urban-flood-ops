@@ -1,0 +1,10 @@
+services:
+  urban-flood-ops:
+    build:
+      context: .
+      target: production
+    image: urban-flood-ops:latest
+    container_name: urban-flood-ops
+    ports:
+      - "8080:80"
+    restart: unless-stopped

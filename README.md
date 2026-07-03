@@ -80,7 +80,8 @@
 - [x] B6. 测试与工程化
   - 已配置 Vitest、ESLint、Prettier。
   - 已覆盖 mock service、Pinia store 和基础 App 渲染测试。
-  - 尚未提供 Dockerfile 或 CI 配置。
+  - 已提供 Dockerfile、docker-compose.yml 和 Nginx 静态资源服务配置。
+  - 尚未提供 CI 配置。
 
 ## 目录结构
 
@@ -129,16 +130,42 @@ npm run preview
 
 ## Docker 部署
 
-构建并启动容器：
+项目已提供 Dockerfile 和 docker-compose.yml。Docker 镜像会先在 Node 环境中执行生产构建，再使用 Nginx 托管 dist 静态资源。
+
+首次构建并启动：
 
 ```sh
 docker compose up --build -d
 ```
 
-访问地址：
+启动后访问：
 
 ```text
 http://localhost:8080
+```
+
+查看容器状态：
+
+```sh
+docker compose ps
+```
+
+查看运行日志：
+
+```sh
+docker compose logs -f
+```
+
+后续如果代码没有变化，只需启动已有镜像：
+
+```sh
+docker compose up -d
+```
+
+代码更新后重新构建并启动：
+
+```sh
+docker compose up --build -d
 ```
 
 停止服务：
@@ -146,6 +173,15 @@ http://localhost:8080
 ```sh
 docker compose down
 ```
+
+如需修改本机访问端口，可以调整 docker-compose.yml 中的端口映射：
+
+```yaml
+ports:
+  - "8080:80"
+```
+
+例如改为 `"3000:80"` 后，可通过 `http://localhost:3000` 访问。
 
 ## 质量检查
 
@@ -187,5 +223,5 @@ npm run format
 - 增加救援车辆轨迹回放和播放速度控制。
 - 基于监测站雨量数据实现热力图。
 - 大数据量下引入点聚合、虚拟滚动或按需渲染。
-- 增加 GitHub Actions CI 和 Dockerfile。
+- 增加 GitHub Actions CI。
 - 根据真实城市底图和行政区划进一步优化数据分布。

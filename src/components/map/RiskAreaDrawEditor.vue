@@ -12,7 +12,8 @@ import { toLonLat } from 'ol/proj'
 import VectorSource from 'ol/source/Vector'
 import { Fill, Stroke, Style, Text } from 'ol/style'
 import { NButton, NIcon, NRadioButton, NRadioGroup, NTooltip } from 'naive-ui'
-import { CheckmarkOutline, CreateOutline } from '@vicons/ionicons5'
+import { CheckmarkOutline } from '@vicons/ionicons5'
+import { SelectObjectSkewEdit20Filled } from '@vicons/fluent'
 
 import { WUHAN_CENTER } from '@/data/mockFloodData'
 import { useFloodStore } from '@/stores/flood'
@@ -168,7 +169,8 @@ function estimateImpact(coordinates: Coordinate[]) {
   const minLatitude = Math.min(...latitudes)
   const maxLatitude = Math.max(...latitudes)
   const centerLatitude = (minLatitude + maxLatitude) / 2
-  const widthKm = Math.abs(maxLongitude - minLongitude) * 111 * Math.cos((centerLatitude * Math.PI) / 180)
+  const widthKm =
+    Math.abs(maxLongitude - minLongitude) * 111 * Math.cos((centerLatitude * Math.PI) / 180)
   const heightKm = Math.abs(maxLatitude - minLatitude) * 111
   const affectedArea = Math.max(0.2, Number((widthKm * heightKm * 0.62).toFixed(1)))
 
@@ -193,7 +195,11 @@ function formatReportTime() {
   return `${date} ${time}`
 }
 
-function createUserRiskArea(coordinates: Coordinate[], level: RiskLevel, batchOffset: number): RiskArea {
+function createUserRiskArea(
+  coordinates: Coordinate[],
+  level: RiskLevel,
+  batchOffset: number,
+): RiskArea {
   const nextIndex =
     floodStore.riskAreas.filter((area) => area.createdByUser || area.id.startsWith('user-risk-'))
       .length +
@@ -226,7 +232,8 @@ function refreshDraftStyles() {
     ?.getSource()
     ?.getFeatures()
     .forEach((feature) => {
-      const level = (feature.get('draftRiskLevel') as RiskLevel | undefined) ?? selectedRiskLevel.value
+      const level =
+        (feature.get('draftRiskLevel') as RiskLevel | undefined) ?? selectedRiskLevel.value
       const id = feature.get('draftRiskId') as string | undefined
 
       feature.setStyle(createDraftRiskStyle(level, Boolean(id && id === selectedDraftId.value)))
@@ -239,13 +246,9 @@ function findDraftFeatureAtPixel(pixel: number[]) {
   }
 
   return (
-    props.map.forEachFeatureAtPixel(
-      pixel,
-      (feature) => feature as Feature<Geometry>,
-      {
-        layerFilter: (layer) => layer === props.draftLayer,
-      },
-    ) ?? null
+    props.map.forEachFeatureAtPixel(pixel, (feature) => feature as Feature<Geometry>, {
+      layerFilter: (layer) => layer === props.draftLayer,
+    }) ?? null
   )
 }
 
@@ -262,7 +265,9 @@ function deleteSelectedDraft() {
     return
   }
 
-  const feature = source.getFeatures().find((candidate) => candidate.get('draftRiskId') === selectedId)
+  const feature = source
+    .getFeatures()
+    .find((candidate) => candidate.get('draftRiskId') === selectedId)
 
   if (feature) {
     source.removeFeature(feature)
@@ -376,7 +381,8 @@ function submitDrafts() {
   const createdAreas = features
     .map((feature, index) => {
       const geometry = feature.getGeometry()
-      const level = (feature.get('draftRiskLevel') as RiskLevel | undefined) ?? selectedRiskLevel.value
+      const level =
+        (feature.get('draftRiskLevel') as RiskLevel | undefined) ?? selectedRiskLevel.value
 
       if (!(geometry instanceof Polygon)) {
         return null
@@ -430,7 +436,7 @@ defineExpose({
       >
         <template #icon>
           <n-icon>
-            <CreateOutline />
+            <SelectObjectSkewEdit20Filled />
           </n-icon>
         </template>
       </n-button>
@@ -445,7 +451,11 @@ defineExpose({
 
       <div class="risk-draw-editor__field">
         <span class="risk-draw-editor__label">形状</span>
-        <n-radio-group v-model:value="selectedDrawShape" size="small" class="risk-draw-editor__segmented">
+        <n-radio-group
+          v-model:value="selectedDrawShape"
+          size="small"
+          class="risk-draw-editor__segmented"
+        >
           <n-radio-button
             v-for="option in drawShapeOptions"
             :key="option.value"
@@ -458,7 +468,11 @@ defineExpose({
 
       <div class="risk-draw-editor__field">
         <span class="risk-draw-editor__label">严重等级</span>
-        <n-radio-group v-model:value="selectedRiskLevel" size="small" class="risk-draw-editor__segmented">
+        <n-radio-group
+          v-model:value="selectedRiskLevel"
+          size="small"
+          class="risk-draw-editor__segmented"
+        >
           <n-radio-button
             v-for="option in riskLevelOptions"
             :key="option.value"

@@ -18,25 +18,16 @@ import { fromLonLat, toLonLat } from 'ol/proj'
 import VectorSource from 'ol/source/Vector'
 import XYZ from 'ol/source/XYZ'
 import { Circle, Fill, Icon, Stroke, Style, Text } from 'ol/style'
-import { NButton, NIcon, NRadioButton, NRadioGroup, NTooltip } from 'naive-ui'
-import {
-  LocateOutline,
-  PauseOutline,
-  PlayOutline,
-  RefreshOutline,
-  ScanOutline,
-  TrashOutline,
-} from '@vicons/ionicons5'
+import { NInputNumber } from 'naive-ui'
 
 import MapLayerCounts from '@/components/map/MapLayerCounts.vue'
 import MapLegend from '@/components/map/MapLegend.vue'
-import RiskAreaDrawEditor from '@/components/map/RiskAreaDrawEditor.vue'
+import MapToolbar from '@/components/map/MapToolbar.vue'
 import SpatialSelectionOverlay from '@/components/map/SpatialSelectionOverlay.vue'
 import { WUHAN_CENTER } from '@/data/mockFloodData'
 import { useFloodStore } from '@/stores/flood'
 import {
   useMapStore,
-  type BaseMapType,
   type LayerVisibility,
   type MapFeatureRef,
   type SelectionMode,
@@ -63,12 +54,8 @@ type MapFeatureKind = 'monitoring-station' | 'risk-area' | 'rescue-team' | 'drai
 
 const floodStore = useFloodStore()
 const mapStore = useMapStore()
+const stageTarget = ref<HTMLElement | null>(null)
 const mapTarget = ref<HTMLElement | null>(null)
-
-const baseMapOptions: Array<{ label: string; value: BaseMapType }> = [
-  { label: '矢量', value: 'vector' },
-  { label: '影像', value: 'satellite' },
-]
 
 let map: Map | null = null
 let vectorBaseLayer: TileLayer<XYZ> | null = null
@@ -89,7 +76,7 @@ let spatialSelectionLayerSnapshot: LayerVisibility | null = null
 
 const mapRef = shallowRef<Map | null>(null)
 const riskDraftLayerRef = shallowRef<VectorLayer<VectorSource> | null>(null)
-const riskAreaDrawEditor = ref<InstanceType<typeof RiskAreaDrawEditor> | null>(null)
+const mapToolbar = ref<InstanceType<typeof MapToolbar> | null>(null)
 const trajectoryProgress = ref(0)
 const isTrajectoryPlaying = ref(false)
 const isRiskAreaEditing = ref(false)
@@ -266,25 +253,25 @@ function createSelectionAreaStyle() {
   })
 }
 
-function createSelectedFeatureStyle(geometry: Geometry) {
+function createSelectionResultStyle(geometry: Geometry) {
   if (geometry instanceof Polygon) {
     return new Style({
-      fill: new Fill({ color: 'rgba(67, 173, 245, 0.2)' }),
-      stroke: new Stroke({ color: '#9cd7ff', width: 4 }),
+      fill: new Fill({ color: 'rgba(67, 173, 245, 0.1)' }),
+      stroke: new Stroke({ color: 'rgba(156, 215, 255, 0.72)', width: 2, lineDash: [6, 6] }),
     })
   }
 
   if (geometry instanceof LineString) {
     return new Style({
-      stroke: new Stroke({ color: '#9cd7ff', width: 7 }),
+      stroke: new Stroke({ color: 'rgba(156, 215, 255, 0.68)', width: 4, lineDash: [6, 6] }),
     })
   }
 
   return new Style({
     image: new Circle({
-      radius: 11,
-      fill: new Fill({ color: 'rgba(67, 173, 245, 0.32)' }),
-      stroke: new Stroke({ color: '#ffffff', width: 3 }),
+      radius: 9,
+      fill: new Fill({ color: 'rgba(67, 173, 245, 0.2)' }),
+      stroke: new Stroke({ color: 'rgba(156, 215, 255, 0.82)', width: 2 }),
     }),
   })
 }
@@ -613,7 +600,7 @@ function syncSelectionOverlay(selectedFeatures: Feature<Geometry>[] = []) {
       })
 
       if (clonedGeometry) {
-        selectedFeature.setStyle(createSelectedFeatureStyle(clonedGeometry))
+        selectedFeature.setStyle(createSelectionResultStyle(clonedGeometry))
       }
 
       return selectedFeature
@@ -738,7 +725,7 @@ function startSpatialSelection(mode = mapStore.selectionMode) {
     return
   }
 
-  riskAreaDrawEditor.value?.stopEditing(false, true)
+  mapToolbar.value?.stopRiskAreaEditing(false, true)
   stopSpatialSelection(true, false)
   mapStore.clearSelectionResults()
   applySpatialSelectionLayerFocus()
@@ -1089,6 +1076,20 @@ function locateToWuhan() {
   })
 }
 
+function updateMapZoom(nextZoom: number | null) {
+  if (typeof nextZoom !== 'number' || Number.isNaN(nextZoom)) {
+    return
+  }
+
+  const normalizedZoom = Number(Math.min(Math.max(nextZoom, 8), 18).toFixed(2))
+
+  mapStore.setZoom(normalizedZoom)
+  map?.getView().animate({
+    zoom: normalizedZoom,
+    duration: 180,
+  })
+}
+
 function bindViewSync(nextMap: Map) {
   // 用户平移/缩放地图后，将 OpenLayers View 变化同步回全局状态，供状态栏和后续联动使用。
   const view = nextMap.getView()
@@ -1131,7 +1132,7 @@ function bindFeatureInteractions(nextMap: Map) {
 
   nextMap.on('click', (event) => {
     if (isRiskAreaEditing.value) {
-      riskAreaDrawEditor.value?.handleMapClick(event)
+      mapToolbar.value?.handleMapClick(event)
       return
     }
 
@@ -1269,7 +1270,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   pauseTrajectory()
   stopSpatialSelection(true, true)
-  riskAreaDrawEditor.value?.stopEditing(false, true)
+  mapToolbar.value?.stopRiskAreaEditing(false, true)
   map?.setTarget(undefined)
   map = null
   mapRef.value = null
@@ -1321,107 +1322,25 @@ watch(
 </script>
 
 <template>
-  <section class="map-stage" aria-label="地图态势区域">
-    <div class="map-stage__toolbar">
-      <n-radio-group
-        :value="mapStore.baseMap"
-        size="small"
-        @update:value="(value) => mapStore.setBaseMap(value as BaseMapType)"
-      >
-        <n-radio-button v-for="option in baseMapOptions" :key="option.value" :value="option.value">
-          {{ option.label }}
-        </n-radio-button>
-      </n-radio-group>
-      <n-tooltip trigger="hover">
-        <template #trigger>
-          <n-button quaternary circle size="small" @click="locateToWuhan">
-            <template #icon>
-              <n-icon>
-                <LocateOutline />
-              </n-icon>
-            </template>
-          </n-button>
-        </template>
-        定位至武汉中心
-      </n-tooltip>
-      <n-tooltip trigger="hover">
-        <template #trigger>
-          <n-button
-            quaternary
-            circle
-            size="small"
-            :type="mapStore.isSelecting ? 'primary' : 'default'"
-            @click="toggleSpatialSelection"
-          >
-            <template #icon>
-              <n-icon>
-                <ScanOutline />
-              </n-icon>
-            </template>
-          </n-button>
-        </template>
-        {{ mapStore.isSelecting ? '退出空间选择' : '空间选择' }}
-      </n-tooltip>
-      <n-radio-group
-        v-if="mapStore.isSelecting || mapStore.selectionGeometry"
-        :value="mapStore.selectionMode"
-        size="small"
-        @update:value="(value) => setSpatialSelectionMode(value as SelectionMode)"
-      >
-        <n-radio-button value="box">矩形</n-radio-button>
-        <n-radio-button value="polygon">多边形</n-radio-button>
-      </n-radio-group>
-      <RiskAreaDrawEditor
-        ref="riskAreaDrawEditor"
-        :map="mapRef"
-        :draft-layer="riskDraftLayerRef"
-        @before-start="prepareRiskAreaDrawEditing"
-        @active-change="handleRiskAreaDrawActiveChange"
-        @submitted="handleRiskAreaDrawSubmit"
-      />
-      <n-tooltip trigger="hover">
-        <template #trigger>
-          <n-button
-            quaternary
-            circle
-            size="small"
-            @click="isTrajectoryPlaying ? pauseTrajectory() : playTrajectory()"
-          >
-            <template #icon>
-              <n-icon>
-                <PauseOutline v-if="isTrajectoryPlaying" />
-                <PlayOutline v-else />
-              </n-icon>
-            </template>
-          </n-button>
-        </template>
-        {{ isTrajectoryPlaying ? '暂停轨迹回放' : '播放救援轨迹' }}
-      </n-tooltip>
-      <n-tooltip trigger="hover">
-        <template #trigger>
-          <n-button quaternary circle size="small" @click="resetTrajectory">
-            <template #icon>
-              <n-icon>
-                <RefreshOutline />
-              </n-icon>
-            </template>
-          </n-button>
-        </template>
-        重置轨迹
-      </n-tooltip>
-      <n-tooltip v-if="selectedUserRiskArea && !isRiskAreaEditing" trigger="hover">
-        <template #trigger>
-          <n-button quaternary circle size="small" type="error" @click="deleteSelectedUserRiskArea">
-            <template #icon>
-              <n-icon>
-                <TrashOutline />
-              </n-icon>
-            </template>
-          </n-button>
-        </template>
-        删除当前绘制积水区
-      </n-tooltip>
-    </div>
+  <section ref="stageTarget" class="map-stage" aria-label="地图态势区域">
+    <MapToolbar
+      ref="mapToolbar"
+      :map="mapRef"
+      :draft-layer="riskDraftLayerRef"
+      :fullscreen-target="stageTarget"
+      :is-trajectory-playing="isTrajectoryPlaying"
+      :is-risk-area-editing="isRiskAreaEditing"
+      :selected-user-risk-area="selectedUserRiskArea"
+      @locate="locateToWuhan"
+      @toggle-spatial-selection="toggleSpatialSelection"
+      @update-selection-mode="setSpatialSelectionMode"
+      @risk-area-before-start="prepareRiskAreaDrawEditing"
+      @risk-area-active-change="handleRiskAreaDrawActiveChange"
+      @risk-area-submitted="handleRiskAreaDrawSubmit"
+      @toggle-trajectory="isTrajectoryPlaying ? pauseTrajectory() : playTrajectory()"
+      @reset-trajectory="resetTrajectory"
+      @delete-selected-user-risk-area="deleteSelectedUserRiskArea"
+    />
 
     <div ref="mapTarget" class="map-stage__map" />
     <div id="risk-draw-editor-target" />
@@ -1456,7 +1375,19 @@ watch(
     </div>
 
     <span class="map-stage__coord">中心 {{ mapStore.center[0] }}, {{ mapStore.center[1] }}</span>
-    <span class="map-stage__zoom">Zoom {{ mapStore.zoom }}</span>
+    <div class="map-stage__zoom" aria-label="地图缩放级别">
+      <span>Zoom</span>
+      <n-input-number
+        :value="mapStore.zoom"
+        size="tiny"
+        :min="8"
+        :max="18"
+        :step="0.5"
+        :precision="2"
+        :show-button="false"
+        @update:value="updateMapZoom"
+      />
+    </div>
   </section>
 </template>
 
@@ -1470,19 +1401,11 @@ watch(
   background: #0d141b;
 }
 
-.map-stage__toolbar {
-  position: absolute;
-  z-index: 1;
-  top: 14px;
-  left: 14px;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px;
-  border: 1px solid #28323d;
-  border-radius: 8px;
-  background: rgb(16 20 24 / 88%);
+.map-stage:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  min-height: 100vh;
+  border-radius: 0;
 }
 
 .map-stage__map {
@@ -1589,5 +1512,33 @@ watch(
 
 .map-stage__zoom {
   right: 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 9px;
+}
+
+.map-stage__zoom span {
+  flex: 0 0 auto;
+}
+
+.map-stage__zoom :deep(.n-input-number) {
+  width: 64px;
+}
+
+.map-stage__zoom :deep(.n-input) {
+  --n-height: 24px;
+  --n-color: rgb(12 18 24 / 72%);
+  --n-color-focus: rgb(12 18 24 / 88%);
+  --n-border: 1px solid #324252;
+  --n-border-hover: 1px solid #43adf5;
+  --n-border-focus: 1px solid #43adf5;
+  --n-text-color: #d7e5f2;
+  --n-caret-color: #43adf5;
+  --n-border-radius: 5px;
+}
+
+.map-stage__zoom :deep(.n-input__input-el) {
+  text-align: center;
 }
 </style>

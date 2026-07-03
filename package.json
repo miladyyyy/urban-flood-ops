@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@vicons/ionicons5": "^0.13.0",
+    "@vueuse/core": "^14.3.0",
     "naive-ui": "^2.44.1",
     "ol": "^10.9.0",
     "pinia": "^3.0.4",
@@ -26,6 +27,7 @@
     "@tsconfig/node24": "^24.0.4",
     "@types/jsdom": "^28.0.3",
     "@types/node": "^24.13.2",
+    "@vicons/fluent": "^0.13.0",
     "@vitejs/plugin-vue": "^6.0.7",
     "@vitest/eslint-plugin": "^1.6.20",
     "@vue/eslint-config-typescript": "^14.8.0",

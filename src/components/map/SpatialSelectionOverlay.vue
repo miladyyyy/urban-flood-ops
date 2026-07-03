@@ -10,6 +10,10 @@ const emit = defineEmits<{
 }>()
 
 const mapStore = useMapStore()
+
+function isSelectedResult(result: SelectionResult) {
+  return mapStore.selectedFeature?.kind === result.kind && mapStore.selectedFeature.id === result.id
+}
 </script>
 
 <template>
@@ -38,7 +42,9 @@ const mapStore = useMapStore()
         v-for="result in mapStore.selectionResults"
         :key="`${result.kind}-${result.id}`"
         class="spatial-selection__item"
+        :class="{ 'spatial-selection__item--active': isSelectedResult(result) }"
         type="button"
+        :aria-pressed="isSelectedResult(result)"
         @click="emit('select', result)"
       >
         <span>
@@ -124,6 +130,17 @@ const mapStore = useMapStore()
   background: #122233;
 }
 
+.spatial-selection__item--active {
+  border-color: #43adf5;
+  background: #132a3a;
+  box-shadow: inset 3px 0 0 #43adf5;
+}
+
+.spatial-selection__item:focus-visible {
+  outline: 2px solid #43adf5;
+  outline-offset: 2px;
+}
+
 .spatial-selection__item span {
   min-width: 0;
 }
@@ -139,6 +156,10 @@ const mapStore = useMapStore()
 .spatial-selection__item strong {
   color: #e6edf3;
   font-size: 13px;
+}
+
+.spatial-selection__item--active strong {
+  color: #ffffff;
 }
 
 .spatial-selection__item em {

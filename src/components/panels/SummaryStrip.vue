@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { NIcon } from 'naive-ui'
-import { AlertCircleOutline, BusinessOutline, PeopleOutline, RainyOutline } from '@vicons/ionicons5'
+import { WaterOutline, BusinessOutline, FlagOutline, TrailSignOutline } from '@vicons/ionicons5'
 
 import { useFloodStore } from '@/stores/flood'
 
@@ -12,21 +12,21 @@ const cards = [
     totalKey: 'monitoringStationTotal',
     dangerKey: 'warningStationTotal',
     dangerLabel: '异常',
-    icon: RainyOutline,
+    icon: TrailSignOutline,
   },
   {
     label: '积水险情',
     totalKey: 'riskAreaTotal',
     dangerKey: 'criticalRiskAreaTotal',
     dangerLabel: '危急',
-    icon: AlertCircleOutline,
+    icon: WaterOutline,
   },
   {
     label: '救援队伍',
     totalKey: 'rescueTeamTotal',
     dangerKey: 'availableRescueTeamTotal',
     dangerLabel: '待命',
-    icon: PeopleOutline,
+    icon: FlagOutline,
   },
   {
     label: '排水设施',

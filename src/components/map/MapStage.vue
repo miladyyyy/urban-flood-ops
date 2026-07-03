@@ -19,7 +19,6 @@ import VectorSource from 'ol/source/Vector'
 import XYZ from 'ol/source/XYZ'
 import { Circle, Fill, Icon, Stroke, Style, Text } from 'ol/style'
 
-import MapLayerCounts from '@/components/map/MapLayerCounts.vue'
 import MapLegend from '@/components/map/MapLegend.vue'
 import MapToolbar from '@/components/map/MapToolbar.vue'
 import MapViewportControls from '@/components/map/MapViewportControls.vue'
@@ -101,13 +100,6 @@ const teamColorMap: Record<RescueTeamStatus, string> = {
   arrived: '#9cd7ff',
   returning: '#a9b8c7',
 }
-
-const layerCounts = computed(() => ({
-  monitoringStations: floodStore.filteredMonitoringStations.length,
-  riskAreas: floodStore.filteredRiskAreas.length,
-  rescueTeams: floodStore.filteredRescueTeams.length,
-  drainageFacilities: floodStore.filteredDrainageFacilities.length,
-}))
 
 const mapInteractionMode = computed(() => {
   if (isRiskAreaEditing.value) {
@@ -1100,14 +1092,6 @@ watch(
     />
 
     <MapLegend v-if="showMapReferencePanels" />
-
-    <MapLayerCounts
-      v-if="showMapReferencePanels"
-      :monitoring-stations="layerCounts.monitoringStations"
-      :risk-areas="layerCounts.riskAreas"
-      :rescue-teams="layerCounts.rescueTeams"
-      :drainage-facilities="layerCounts.drainageFacilities"
-    />
 
     <SpatialSelectionOverlay @clear="clearSpatialSelection" @select="selectSpatialResult" />
 

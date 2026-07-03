@@ -13,7 +13,7 @@ const emit = defineEmits<{
 }>()
 
 const drawHint = computed(() =>
-  props.mode === 'box' ? '拖拽绘制查询矩形' : '单击添加点，双击完成圈选',
+  props.mode === 'box' ? '点击确定查询矩形' : '单击添加点，双击完成圈选',
 )
 </script>
 

@@ -5,9 +5,7 @@ import Map from 'ol/Map'
 import Geometry from 'ol/geom/Geometry'
 import Polygon from 'ol/geom/Polygon'
 import VectorLayer from 'ol/layer/Vector'
-import DoubleClickZoom from 'ol/interaction/DoubleClickZoom'
 import Draw, { createBox } from 'ol/interaction/Draw'
-import DragPan from 'ol/interaction/DragPan'
 import { toLonLat } from 'ol/proj'
 import VectorSource from 'ol/source/Vector'
 import { Fill, Stroke, Style, Text } from 'ol/style'
@@ -66,7 +64,7 @@ const drawShapeOptions: Array<{ label: string; value: DrawShape }> = [
 
 const drawHelpText = computed(() => {
   if (selectedDrawShape.value === 'box') {
-    return '拖拽绘制矩形范围'
+    return '点击确定矩形范围'
   }
 
   return '单击添加边界点，双击完成单个图形'
@@ -93,14 +91,6 @@ function createDraftRiskStyle(level: RiskLevel, selected = false) {
       lineDash: selected ? undefined : [8, 6],
     }),
     text: createText(selected ? '待上报' : '草稿', 0),
-  })
-}
-
-function setDrawNavigationEnabled(enabled: boolean) {
-  props.map?.getInteractions().forEach((interaction) => {
-    if (interaction instanceof DragPan || interaction instanceof DoubleClickZoom) {
-      interaction.setActive(enabled)
-    }
   })
 }
 
@@ -349,7 +339,6 @@ function startEditing() {
   clearDrafts()
   isEditing.value = true
   emit('activeChange', true)
-  setDrawNavigationEnabled(false)
   createDrawInteraction()
 }
 
@@ -357,7 +346,6 @@ function stopEditing(keepRiskLayerVisible = false, clearDraft = true) {
   isEditing.value = false
   emit('activeChange', false)
   removeDrawInteraction()
-  setDrawNavigationEnabled(true)
   restoreLayerVisibility(keepRiskLayerVisible)
 
   if (clearDraft) {

@@ -11,9 +11,7 @@ import Polygon from 'ol/geom/Polygon'
 import HeatmapLayer from 'ol/layer/Heatmap'
 import TileLayer from 'ol/layer/Tile'
 import VectorLayer from 'ol/layer/Vector'
-import DoubleClickZoom from 'ol/interaction/DoubleClickZoom'
 import Draw, { createBox } from 'ol/interaction/Draw'
-import DragPan from 'ol/interaction/DragPan'
 import { fromLonLat, toLonLat } from 'ol/proj'
 import VectorSource from 'ol/source/Vector'
 import XYZ from 'ol/source/XYZ'
@@ -646,7 +644,6 @@ function stopSpatialSelection(clearDraft = true, restoreLayers = false) {
   }
 
   selectionDrawInteraction = null
-  setDrawNavigationEnabled(true)
 
   if (restoreLayers) {
     restoreSpatialSelectionLayerVisibility()
@@ -669,7 +666,6 @@ function startSpatialSelection(mode = mapStore.selectionMode) {
   mapStore.clearSelectionResults()
   applySpatialSelectionLayerFocus()
   mapStore.startSelecting(mode)
-  setDrawNavigationEnabled(false)
   selectionLayer.getSource()?.clear()
   selectionDrawInteraction = new Draw({
     source: selectionLayer.getSource() ?? undefined,
@@ -720,14 +716,6 @@ function clearSpatialSelection() {
 function selectSpatialResult(result: SelectionResult) {
   floodStore.selectEntity(result.kind, result.id)
   mapStore.setSelectedFeature({ kind: result.kind, id: result.id })
-}
-
-function setDrawNavigationEnabled(enabled: boolean) {
-  map?.getInteractions().forEach((interaction) => {
-    if (interaction instanceof DragPan || interaction instanceof DoubleClickZoom) {
-      interaction.setActive(enabled)
-    }
-  })
 }
 
 function normalizeDrawnCoordinates(geometry: Polygon): Coordinate[] {

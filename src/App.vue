@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
-import { NConfigProvider, NLayout, NLayoutContent, NResult, NSpin, darkTheme } from 'naive-ui'
+import {
+  NConfigProvider,
+  NLayout,
+  NLayoutContent,
+  NResult,
+  NSpin,
+  darkTheme,
+  dateZhCN,
+  zhCN,
+} from 'naive-ui'
 
 import AppHeader from '@/components/layout/AppHeader.vue'
 import MapStage from '@/components/map/MapStage.vue'
@@ -28,7 +37,12 @@ onMounted(() => {
 </script>
 
 <template>
-  <n-config-provider :theme="darkTheme" :theme-overrides="naiveThemeOverrides">
+  <n-config-provider
+    :theme="darkTheme"
+    :theme-overrides="naiveThemeOverrides"
+    :locale="zhCN"
+    :date-locale="dateZhCN"
+  >
     <n-layout class="app-shell" position="absolute">
       <AppHeader :loading="floodStore.isLoading" @refresh="loadData" />
 

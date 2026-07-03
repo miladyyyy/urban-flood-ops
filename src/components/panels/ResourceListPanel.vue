@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch, type ComponentPublicInstance } from 'vue'
+import { computed, watch } from 'vue'
+import { useVirtualList } from '@vueuse/core'
 import { NEmpty, NTag } from 'naive-ui'
 import { ListOutline } from '@vicons/ionicons5'
 
@@ -16,9 +17,18 @@ import {
 
 const floodStore = useFloodStore()
 const mapStore = useMapStore()
-const itemElements = ref<Record<string, HTMLElement>>({})
+const virtualItemHeight = 74
 
 const entities = computed(() => floodStore.filteredEntities)
+const {
+  list: virtualEntities,
+  containerProps,
+  wrapperProps,
+  scrollTo,
+} = useVirtualList(entities, {
+  itemHeight: virtualItemHeight,
+  overscan: 8,
+})
 
 function entityKey(entity: FloodEntity) {
   return `${entity.kind}-${entity.id}`
@@ -43,31 +53,35 @@ function isSelected(entity: FloodEntity) {
   )
 }
 
-function setItemElement(entity: FloodEntity, element: Element | ComponentPublicInstance | null) {
-  const key = entityKey(entity)
-
-  if (element instanceof HTMLElement) {
-    itemElements.value[key] = element
+function scrollEntityIntoView(entity: FloodResourceKind | null | undefined, id?: string) {
+  if (!entity || !id) {
     return
   }
 
-  delete itemElements.value[key]
+  const index = entities.value.findIndex((item) => item.kind === entity && item.id === id)
+
+  if (index >= 0) {
+    scrollTo(index)
+  }
 }
 
 watch(
   () => floodStore.selectedEntity,
-  async (selectedEntity) => {
+  (selectedEntity) => {
     if (!selectedEntity) {
       return
     }
 
-    await nextTick()
-    itemElements.value[`${selectedEntity.kind}-${selectedEntity.id}`]?.scrollIntoView({
-      block: 'nearest',
-      behavior: 'smooth',
-    })
+    scrollEntityIntoView(selectedEntity.kind, selectedEntity.id)
   },
   { deep: true },
+)
+
+watch(
+  () => entities.value,
+  () => {
+    scrollEntityIntoView(floodStore.selectedEntity?.kind, floodStore.selectedEntity?.id)
+  },
 )
 </script>
 
@@ -85,25 +99,28 @@ watch(
     <div class="resource-panel">
       <n-empty v-if="entities.length === 0" description="当前筛选条件下暂无数据" size="small" />
 
-      <div v-else class="resource-list" @click="selectEntityFromEvent">
-        <button
-          v-for="entity in entities"
-          :key="entityKey(entity)"
-          :ref="(element) => setItemElement(entity, element)"
-          class="resource-item"
-          :class="{ 'resource-item--selected': isSelected(entity) }"
-          :data-kind="entity.kind"
-          :data-id="entity.id"
-          type="button"
-        >
-          <span class="resource-item__main">
-            <strong>{{ entity.name }}</strong>
-            <em>{{ resourceKindLabels[entity.kind] }} · {{ getEntitySubtitle(entity) }}</em>
-          </span>
-          <n-tag size="small" :type="getEntityStatusTone(entity)" round>
-            {{ getEntityStatus(entity) }}
-          </n-tag>
-        </button>
+      <div v-else v-bind="containerProps" class="resource-list" @click="selectEntityFromEvent">
+        <div v-bind="wrapperProps" class="resource-list__inner">
+          <button
+            v-for="{ data: entity, index } in virtualEntities"
+            :key="entityKey(entity)"
+            class="resource-item"
+            :class="{ 'resource-item--selected': isSelected(entity) }"
+            :data-kind="entity.kind"
+            :data-id="entity.id"
+            :aria-posinset="index + 1"
+            :aria-setsize="entities.length"
+            type="button"
+          >
+            <span class="resource-item__main">
+              <strong>{{ entity.name }}</strong>
+              <em>{{ resourceKindLabels[entity.kind] }} · {{ getEntitySubtitle(entity) }}</em>
+            </span>
+            <n-tag size="small" :type="getEntityStatusTone(entity)" round>
+              {{ getEntityStatus(entity) }}
+            </n-tag>
+          </button>
+        </div>
       </div>
     </div>
   </CollapsiblePanel>
@@ -113,6 +130,7 @@ watch(
 .resource-panel {
   display: flex;
   min-height: 0;
+  flex: 1;
   flex-direction: column;
 }
 
@@ -122,16 +140,22 @@ watch(
 }
 
 .resource-list {
-  display: grid;
   min-height: 0;
-  gap: 8px;
+  flex: 1;
   overflow: auto;
   padding-right: 4px;
+}
+
+.resource-list__inner {
+  display: grid;
+  align-content: start;
+  gap: 8px;
 }
 
 .resource-item {
   display: flex;
   width: 100%;
+  height: 66px;
   min-height: 62px;
   align-items: center;
   justify-content: space-between;

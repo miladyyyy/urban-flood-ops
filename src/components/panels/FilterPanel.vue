@@ -63,7 +63,7 @@ const monitoringStationStatuses = computed<MonitoringStationStatus[]>({
 </script>
 
 <template>
-  <CollapsiblePanel title="分类筛选" :icon="FunnelOutline">
+  <CollapsiblePanel title="分类筛选" :icon="FunnelOutline" default-collapsed>
     <template #actions="{ collapsed }">
       <n-button v-if="!collapsed" text size="small" @click="floodStore.resetFilters">
         清空

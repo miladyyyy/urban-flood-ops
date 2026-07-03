@@ -54,24 +54,39 @@ function toggleCollapsed() {
       </span>
     </button>
 
-    <div v-show="!isCollapsed" class="panel__content" :class="contentClass">
-      <slot />
+    <div class="panel__content" :aria-hidden="isCollapsed" :inert="isCollapsed">
+      <div class="panel__content-inner" :class="contentClass">
+        <slot />
+      </div>
     </div>
   </section>
 </template>
 
 <style scoped>
 .panel {
+  box-sizing: border-box;
+  flex: 0 0 auto;
   min-height: 0;
+  overflow: hidden;
+  interpolate-size: allow-keywords;
   padding: 14px;
   border: 1px solid #28323d;
   border-radius: 8px;
   background: rgb(21 27 34 / 92%);
+  transition: border-color 0.18s ease, background 0.18s ease;
 }
 
 .panel--fill {
   display: flex;
   flex-direction: column;
+}
+
+.panel--fill:not(.panel--collapsed) {
+  flex: 1 1 0;
+}
+
+.panel--collapsed {
+  flex: 0 0 auto;
 }
 
 .panel__header {
@@ -111,17 +126,37 @@ function toggleCollapsed() {
 }
 
 .panel__content {
+  height: auto;
   min-height: 0;
   margin-top: 12px;
+  overflow: hidden;
+  opacity: 1;
+  transition: height 0.24s ease, margin-top 0.24s ease, opacity 0.18s ease;
+}
+
+.panel--fill:not(.panel--collapsed) .panel__content {
+  flex: 1 1 auto;
+}
+
+.panel__content-inner {
+  min-height: 0;
+}
+
+.panel--fill:not(.panel--collapsed) .panel__content-inner {
+  height: 100%;
 }
 
 .resource-panel__content {
   display: flex;
-  flex: 1;
+  min-height: 0;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .panel--collapsed .panel__content {
+  height: 0;
   margin-top: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 </style>

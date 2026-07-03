@@ -17,7 +17,7 @@ const layers: Array<{ key: BusinessLayerKey; label: string; description: string 
 </script>
 
 <template>
-  <CollapsiblePanel title="图层控制" :icon="LayersOutline">
+  <CollapsiblePanel title="图层控制" :icon="LayersOutline" default-collapsed>
     <template #actions="{ collapsed }">
       <n-button v-if="!collapsed" text size="small" @click="mapStore.resetLayerVisibility">
         重置

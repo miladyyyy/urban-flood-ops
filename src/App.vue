@@ -127,11 +127,14 @@ onMounted(() => {
 }
 
 .dashboard__side {
-  display: grid;
+  display: flex;
   min-width: 0;
   min-height: 0;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  flex-direction: column;
   gap: 14px;
+  overflow: auto;
+  padding-right: 2px;
+  overscroll-behavior: contain;
 }
 
 @media (max-width: 1180px) {
@@ -149,7 +152,7 @@ onMounted(() => {
   }
 
   .dashboard__side {
-    grid-template-rows: auto auto 520px;
+    min-height: 520px;
   }
 }
 

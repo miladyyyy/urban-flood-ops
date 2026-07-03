@@ -143,6 +143,7 @@ watch(
   min-height: 0;
   flex: 1;
   overflow: auto;
+  overscroll-behavior: auto;
   padding-right: 4px;
 }
 
@@ -200,5 +201,12 @@ watch(
   font-style: normal;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@media (max-width: 1180px) {
+  .resource-list {
+    flex: 0 0 auto;
+    max-height: min(520px, 65vh);
+  }
 }
 </style>

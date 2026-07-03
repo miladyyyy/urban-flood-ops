@@ -166,7 +166,10 @@ onMounted(() => {
   }
 
   .dashboard__side {
-    min-height: 520px;
+    min-height: 0;
+    overflow: visible;
+    padding-right: 0;
+    overscroll-behavior: auto;
   }
 }
 

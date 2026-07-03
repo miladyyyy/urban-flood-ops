@@ -159,4 +159,18 @@ function toggleCollapsed() {
   opacity: 0;
   pointer-events: none;
 }
+
+@media (max-width: 1180px) {
+  .panel--fill:not(.panel--collapsed) {
+    flex: 0 0 auto;
+  }
+
+  .panel--fill:not(.panel--collapsed) .panel__content {
+    flex: 0 0 auto;
+  }
+
+  .panel--fill:not(.panel--collapsed) .panel__content-inner {
+    height: auto;
+  }
+}
 </style>

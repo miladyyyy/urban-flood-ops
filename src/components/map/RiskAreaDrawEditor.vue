@@ -20,7 +20,7 @@ import { useFloodStore } from '@/stores/flood'
 import { useMapStore, type LayerVisibility } from '@/stores/map'
 import type { Coordinate, RiskArea, RiskLevel } from '@/types/flood'
 
-type DrawShape = 'box' | 'polygon' | 'freehand'
+type DrawShape = 'box' | 'polygon'
 
 const props = defineProps<{
   map: Map | null
@@ -62,16 +62,11 @@ const riskLevelOptions: Array<{ label: string; value: RiskLevel }> = [
 const drawShapeOptions: Array<{ label: string; value: DrawShape }> = [
   { label: '矩形', value: 'box' },
   { label: '多边形', value: 'polygon' },
-  { label: '任意', value: 'freehand' },
 ]
 
 const drawHelpText = computed(() => {
   if (selectedDrawShape.value === 'box') {
     return '拖拽绘制矩形范围'
-  }
-
-  if (selectedDrawShape.value === 'freehand') {
-    return '按住拖拽绘制任意范围'
   }
 
   return '单击添加边界点，双击完成单个图形'
@@ -308,7 +303,6 @@ function createDrawInteraction() {
   drawInteraction = new Draw({
     source,
     type: selectedDrawShape.value === 'box' ? 'Circle' : 'Polygon',
-    freehand: selectedDrawShape.value === 'freehand',
     geometryFunction: selectedDrawShape.value === 'box' ? createBox() : undefined,
     // 点到已有草稿时用于选择，不再触发新一笔绘制。
     condition: (event) => !findDraftFeatureAtPixel(event.pixel),

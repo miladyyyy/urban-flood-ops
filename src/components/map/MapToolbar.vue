@@ -16,7 +16,7 @@ import {
 import { SelectObject20Filled } from '@vicons/fluent'
 
 import RiskAreaDrawEditor from '@/components/map/RiskAreaDrawEditor.vue'
-import { useMapStore, type BaseMapType, type SelectionMode } from '@/stores/map'
+import { useMapStore, type BaseMapType } from '@/stores/map'
 import type { RiskArea } from '@/types/flood'
 
 type TrajectoryPlaybackStatus = 'idle' | 'ready' | 'playing' | 'paused' | 'finished' | 'unavailable'
@@ -33,7 +33,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   locate: []
   toggleSpatialSelection: []
-  updateSelectionMode: [mode: SelectionMode]
   riskAreaBeforeStart: []
   riskAreaActiveChange: [active: boolean]
   riskAreaSubmitted: [areas: RiskArea[]]
@@ -157,16 +156,6 @@ defineExpose({
       </template>
       {{ mapStore.isSelecting ? '退出空间选择' : '空间选择' }}
     </n-tooltip>
-
-    <n-radio-group
-      v-if="mapStore.isSelecting || mapStore.selectionGeometry"
-      :value="mapStore.selectionMode"
-      size="small"
-      @update:value="(value) => emit('updateSelectionMode', value as SelectionMode)"
-    >
-      <n-radio-button value="box">矩形</n-radio-button>
-      <n-radio-button value="polygon">多边形</n-radio-button>
-    </n-radio-group>
 
     <RiskAreaDrawEditor
       ref="riskAreaDrawEditor"

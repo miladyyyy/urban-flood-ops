@@ -18,11 +18,12 @@ import { fromLonLat, toLonLat } from 'ol/proj'
 import VectorSource from 'ol/source/Vector'
 import XYZ from 'ol/source/XYZ'
 import { Circle, Fill, Icon, Stroke, Style, Text } from 'ol/style'
-import { NInputNumber } from 'naive-ui'
 
 import MapLayerCounts from '@/components/map/MapLayerCounts.vue'
 import MapLegend from '@/components/map/MapLegend.vue'
 import MapToolbar from '@/components/map/MapToolbar.vue'
+import MapViewportControls from '@/components/map/MapViewportControls.vue'
+import SpatialSelectionPanel from '@/components/map/SpatialSelectionPanel.vue'
 import SpatialSelectionOverlay from '@/components/map/SpatialSelectionOverlay.vue'
 import TrajectoryPlayback, {
   type TrajectoryPlaybackStatus,
@@ -1082,7 +1083,6 @@ watch(
       :selected-user-risk-area="selectedUserRiskArea"
       @locate="locateToWuhan"
       @toggle-spatial-selection="toggleSpatialSelection"
-      @update-selection-mode="setSpatialSelectionMode"
       @risk-area-before-start="prepareRiskAreaDrawEditing"
       @risk-area-active-change="handleRiskAreaDrawActiveChange"
       @risk-area-submitted="handleRiskAreaDrawSubmit"
@@ -1093,12 +1093,11 @@ watch(
     <div ref="mapTarget" class="map-stage__map" />
     <div id="risk-draw-editor-target" />
 
-    <div v-if="mapStore.isSelecting" class="map-stage__draw-hint">
-      <strong>空间选择</strong>
-      <span>
-        {{ mapStore.selectionMode === 'box' ? '拖拽绘制查询矩形' : '单击添加点，双击完成圈选' }}
-      </span>
-    </div>
+    <SpatialSelectionPanel
+      v-if="mapStore.isSelecting"
+      :mode="mapStore.selectionMode"
+      @change-mode="setSpatialSelectionMode"
+    />
 
     <MapLegend v-if="showMapReferencePanels" />
 
@@ -1118,20 +1117,11 @@ watch(
       @state-change="handleTrajectoryStateChange"
     />
 
-    <span class="map-stage__coord">中心 {{ mapStore.center[0] }}, {{ mapStore.center[1] }}</span>
-    <div class="map-stage__zoom" aria-label="地图缩放级别">
-      <span>Zoom</span>
-      <n-input-number
-        :value="mapStore.zoom"
-        size="tiny"
-        :min="8"
-        :max="18"
-        :step="0.5"
-        :precision="2"
-        :show-button="false"
-        @update:value="updateMapZoom"
-      />
-    </div>
+    <MapViewportControls
+      :center="mapStore.center"
+      :zoom="mapStore.zoom"
+      @update-zoom="updateMapZoom"
+    />
   </section>
 </template>
 
@@ -1161,80 +1151,4 @@ watch(
   background: #0d141b;
 }
 
-.map-stage__draw-hint {
-  position: absolute;
-  z-index: 1;
-  top: 72px;
-  left: 14px;
-  max-width: min(300px, calc(100% - 28px));
-  padding: 10px 12px;
-  border: 1px solid #1f9cf0;
-  border-radius: 8px;
-  background: rgb(16 32 45 / 90%);
-  backdrop-filter: blur(8px);
-}
-
-.map-stage__draw-hint strong,
-.map-stage__draw-hint span {
-  display: block;
-}
-
-.map-stage__draw-hint strong {
-  color: #f5f8fb;
-  font-size: 13px;
-}
-
-.map-stage__draw-hint span {
-  margin-top: 3px;
-  color: #9cd7ff;
-  font-size: 12px;
-}
-
-.map-stage__coord,
-.map-stage__zoom {
-  position: absolute;
-  bottom: 14px;
-  padding: 6px 9px;
-  border: 1px solid #28323d;
-  border-radius: 6px;
-  color: #9fb1c3;
-  background: rgb(16 20 24 / 82%);
-  font-size: 12px;
-}
-
-.map-stage__coord {
-  left: 14px;
-}
-
-.map-stage__zoom {
-  right: 14px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 6px 4px 9px;
-}
-
-.map-stage__zoom span {
-  flex: 0 0 auto;
-}
-
-.map-stage__zoom :deep(.n-input-number) {
-  width: 64px;
-}
-
-.map-stage__zoom :deep(.n-input) {
-  --n-height: 24px;
-  --n-color: rgb(12 18 24 / 72%);
-  --n-color-focus: rgb(12 18 24 / 88%);
-  --n-border: 1px solid #324252;
-  --n-border-hover: 1px solid #43adf5;
-  --n-border-focus: 1px solid #43adf5;
-  --n-text-color: #d7e5f2;
-  --n-caret-color: #43adf5;
-  --n-border-radius: 5px;
-}
-
-.map-stage__zoom :deep(.n-input__input-el) {
-  text-align: center;
-}
 </style>
